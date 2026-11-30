@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { registerPanelRoute } from '../src/host/panel.js';
-import { axisOptions, buildSeries, formatTick, niceScale } from '../src/shared/chart-math.js';
+import { COMMIT_KEY, axisOptions, buildSeries, formatTick, niceScale } from '../src/shared/chart-math.js';
 
 test('rightbar body and title use the tab implementation ID, not its kind', async () => {
   let bundle;
@@ -66,10 +66,11 @@ test('panel uses the authenticated Connection, and only resolves existing Agents
   assert.strictEqual(loaded[0], agent);
 });
 
-test('chart offers record order on X only and every metric on both real axes', () => {
+test('chart offers the commit axis on X only and every metric on both real axes', () => {
   const options = axisOptions({ metrics: [{ name: 'total_loc', label: 'Total lines', unit: 'lines' }] });
-  assert.deepEqual(options.x.map(option => option.key), ['__index__', 'total_loc']);
+  assert.deepEqual(options.x.map(option => option.key), [COMMIT_KEY, 'total_loc']);
   assert.deepEqual(options.y.map(option => option.key), ['total_loc']);
+  assert.equal(options.x[0].label, '提交');
 });
 
 test('chart skips records missing an axis instead of guessing a value', () => {
@@ -79,8 +80,8 @@ test('chart skips records missing an axis instead of guessing a value', () => {
     { record_id: 'c', commit: 'ccc', values: { total_loc: 12 } },
   ];
   assert.deepEqual(
-    buildSeries(records, '__index__', 'total_loc').map(point => [point.x, point.y]),
-    [[1, 10], [3, 12]],
+    buildSeries(records, COMMIT_KEY, 'total_loc').map(point => [point.x, point.y]),
+    [['aaa', 10], ['ccc', 12]],
   );
 
   const byMetric = buildSeries(

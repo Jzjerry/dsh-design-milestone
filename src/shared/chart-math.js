@@ -5,8 +5,13 @@
  * while the Client bundle imports the very same module.
  */
 
-/** Pseudo metric: the position of a record in the loaded history. */
-export const INDEX_KEY = '__index__';
+/** Pseudo axis: the record's commit, drawn as a category axis of short hashes. */
+export const COMMIT_KEY = '__commit__';
+
+/** Seven characters, the same prefix the panel prints next to each record. */
+export function shortCommit(record) {
+  return String(record?.commit || '').slice(0, 7) || '—';
+}
 
 /**
  * Axis choices: the record order (X only) plus every configured metric.
@@ -19,7 +24,7 @@ export function axisOptions(data) {
     label: metric.label || metric.name,
     unit: metric.unit || '',
   }));
-  return { x: [{ key: INDEX_KEY, label: '记录顺序', unit: '' }, ...metrics], y: metrics };
+  return { x: [{ key: COMMIT_KEY, label: '提交', unit: '' }, ...metrics], y: metrics };
 }
 
 function numeric(value) {
@@ -39,11 +44,15 @@ export function buildSeries(records, xKey, yKey) {
   (records || []).forEach((record, index) => {
     const y = numeric(record?.values?.[yKey]);
     if (y === null) return;
-    const x = xKey === INDEX_KEY ? index + 1 : numeric(record?.values?.[xKey]);
+    if (xKey === COMMIT_KEY) {
+      points.push({ x: shortCommit(record), y, record });
+      return;
+    }
+    const x = numeric(record?.values?.[xKey]);
     if (x === null) return;
     points.push({ x, y, record });
   });
-  if (xKey !== INDEX_KEY) {
+  if (xKey !== COMMIT_KEY) {
     points.sort((a, b) => a.x - b.x || String(a.record.commit).localeCompare(String(b.record.commit)));
   }
   return points;

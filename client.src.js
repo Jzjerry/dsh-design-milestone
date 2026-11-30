@@ -1,5 +1,5 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
-import { INDEX_KEY, axisOptions, buildSeries, formatTick, niceScale } from './src/shared/chart-math.js';
+import { COMMIT_KEY, axisOptions, buildSeries, formatTick } from './src/shared/chart-math.js';
 
 ChartJS.register(...registerables);
 
@@ -138,19 +138,20 @@ window.__ModuleLoader__.load({
     function Chart(props) {
       const data = props.data;
       const options = axisOptions(data);
-      const [xKey, setXKey] = React.useState(INDEX_KEY);
+      const [xKey, setXKey] = React.useState(COMMIT_KEY);
       const [yKey, setYKey] = React.useState(options.y[0]?.key ?? '');
       const canvasRef = React.useRef(null);
 
       const xOptions = options.x;
       const yOptions = options.y;
-      const activeX = xOptions.some((option) => option.key === xKey) ? xKey : INDEX_KEY;
+      const activeX = xOptions.some((option) => option.key === xKey) ? xKey : COMMIT_KEY;
       const activeY = yOptions.some((option) => option.key === yKey) ? yKey : (yOptions[0]?.key ?? '');
       const xMeta = xOptions.find((option) => option.key === activeX);
       const yMeta = yOptions.find((option) => option.key === activeY);
 
       const records = data.records || [];
       const series = activeY ? buildSeries(records, activeX, activeY) : [];
+      const byCommit = activeX === COMMIT_KEY;
       const signature = [
         activeX,
         activeY,
@@ -173,6 +174,7 @@ window.__ModuleLoader__.load({
           data: {
             datasets: [
               {
+                labels: series.map((point) => point.x),
                 data: series.map((point) => ({ x: point.x, y: point.y, record: point.record })),
                 borderColor: brandColor,
                 borderWidth: 1.6,
@@ -194,32 +196,46 @@ window.__ModuleLoader__.load({
               legend: { display: false },
               tooltip: {
                 callbacks: {
+                  title: (items) => String(items[0]?.raw?.record?.commit || '').slice(0, 12),
                   label: (item) => {
                     const record = item.raw?.record;
-                    const commit = String(record?.commit || '').slice(0, 7);
-                    return `${commit} · ${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'}`;
+                    return `${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'}`;
                   },
                 },
               },
             },
             scales: {
-              x: {
-                type: 'linear',
-                title: {
-                  display: true,
-                  text: xMeta ? `${xMeta.label}${xMeta.unit ? ` (${xMeta.unit})` : ''}` : '',
-                  color: labelColor,
-                  font: { size: 10 },
-                },
-                ticks: {
-                  color: labelColor,
-                  font: { size: 9 },
-                  maxTicksLimit: 6,
-                  callback: (value) => formatTick(Number(value)),
-                },
-                grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
-                border: { color: gridColor },
-              },
+              x: byCommit
+                ? {
+                    type: 'category',
+                    title: { display: true, text: '提交（短 hash）', color: labelColor, font: { size: 10 } },
+                    ticks: {
+                      color: labelColor,
+                      font: { size: 9, family: 'ui-monospace, Menlo, monospace' },
+                      maxTicksLimit: 8,
+                      maxRotation: 0,
+                      autoSkip: true,
+                    },
+                    grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
+                    border: { color: gridColor },
+                  }
+                : {
+                    type: 'linear',
+                    title: {
+                      display: true,
+                      text: xMeta ? `${xMeta.label}${xMeta.unit ? ` (${xMeta.unit})` : ''}` : '',
+                      color: labelColor,
+                      font: { size: 10 },
+                    },
+                    ticks: {
+                      color: labelColor,
+                      font: { size: 9 },
+                      maxTicksLimit: 6,
+                      callback: (value) => formatTick(Number(value)),
+                    },
+                    grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
+                    border: { color: gridColor },
+                  },
               y: {
                 type: 'linear',
                 grace: '8%',
@@ -405,7 +421,6 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
-      chartInternals: { buildSeries, niceScale, formatTick, axisOptions },
       apply(ctx) {
         openPanel = () => {
           try {
