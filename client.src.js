@@ -1,5 +1,5 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
-import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, groupBySession, pickScatterAxes } from './src/shared/chart-math.js';
+import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './src/shared/chart-math.js';
 import { commitColumns, comparableDelta, cueDuration, observeChartTheme, sessionColor, trajectoryLinks } from './src/shared/chart-presentation.js';
 import { createWorkspace } from './src/shared/workspace.js';
 import { emptyScope, fetchSnapshot, snapshotFailure } from './src/shared/snapshot-transport.js';
@@ -260,6 +260,11 @@ window.__ModuleLoader__.load({
       .ms-plot[data-plot-skin=paper] .ms-plot-head{padding:9px 4px 12px;border:0;border-bottom:3px double var(--ms-accent);border-radius:0;background:transparent}
       .ms-plot[data-plot-skin=paper] .ms-plot-meter b,.ms-plot .ms-plot-margin{font-family:ui-serif,Georgia,serif}
       .ms-plot .ms-plot-margin{margin:0;padding:8px 10px;border-inline-start:2px solid var(--ms-accent);border-radius:0 4px 4px 0;background:var(--ms-tint);font-size:14px;line-height:1.55}.ms-plot .ms-plot-margin div{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+      .ms-plot .ms-plot-readings{display:flex;flex-wrap:wrap;gap:8px 26px}
+      .ms-plot .ms-scale{display:inline-flex;border:1px solid var(--ms-line);border-radius:5px;overflow:hidden}
+      .ms-plot .ms-scale button{border:0;background:transparent;color:var(--ms-muted);font-size:10px;font-weight:600;padding:2px 7px;cursor:pointer}
+      .ms-plot .ms-scale button[aria-pressed=true]{background:var(--ms-accent-soft);color:var(--ms-accent)}
+      .ms-plot .ms-scale button:disabled{opacity:.4;cursor:default}
       .ms-plot .ms-plot-beacon{position:absolute;width:14px;height:14px;border-radius:50%;border:2px solid var(--ms-accent);opacity:0;pointer-events:none}
     `;
     function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0 }) {
@@ -276,6 +281,8 @@ window.__ModuleLoader__.load({
       const scatterDefaults = pickScatterAxes(data.records || [], objectives, yOptions);
       const [scatterX, setScatterX] = React.useState(scatterDefaults.x);
       const [scatterY, setScatterY] = React.useState(scatterDefaults.y);
+      const [xScale, setXScale] = React.useState('linear');
+      const [yScale, setYScale] = React.useState('linear');
       const canvasRef = React.useRef(null);
 
       const isScatter = mode === 'scatter';
@@ -303,10 +310,14 @@ window.__ModuleLoader__.load({
       const sessionGroups = multiSession ? groupBySession(points) : [];
       const links = trajectoryLinks(points);
       const columns = byCommit ? commitColumns(points) : null;
+      const xLogOk = (isScatter || activeX !== COMMIT_KEY) && xMeta?.source !== 'time' && logApplicable(points.map(({ x }) => x));
+      const yLogOk = yMeta?.source !== 'time' && logApplicable(points.map(({ y }) => y));
+      const xLog = xScale === 'log' && xLogOk;
+      const yLog = yScale === 'log' && yLogOk;
       const [themeRevision, setThemeRevision] = React.useState(0);
       React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
-      const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds,
+      const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog,
         points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level]),
       ]);
       const chartRef = React.useRef(null);
@@ -347,8 +358,8 @@ window.__ModuleLoader__.load({
           const pad = (value) => String(value).padStart(2, '0');
           return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
         };
-        const linearAxis = (meta, extra = {}) => ({
-          type: 'linear',
+        const linearAxis = (meta, scale, extra = {}) => ({
+          type: scale ? 'logarithmic' : 'linear',
           ...extra,
           title: { display: true, text: axisTitle(meta), color: labelColor, font: { size: 10 } },
           ticks: {
@@ -362,6 +373,8 @@ window.__ModuleLoader__.load({
         });
 
         pointRef.current = null;
+        const prior = previousPoints(points);
+        const signed = (value) => `${value > 0 ? '+' : ''}${formatValue(value)}`;
         const chart = new ChartJS(canvas.getContext('2d'), {
           type: isScatter ? 'scatter' : 'line',
           data: { labels: columns?.labels, datasets },
@@ -386,7 +399,17 @@ window.__ModuleLoader__.load({
                   },
                   label: (item) => {
                     const record = item.raw?.record;
-                    return `${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'} · Session ${record?.session_id?.slice(-8) || '—'}`;
+                    const lines = [`${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'} · Session ${record?.session_id?.slice(-8) || '—'}`];
+                    if (isScatter) lines.unshift(`${axisTitle(xMeta)}: ${formatValue(item.raw?.x)}`);
+                    const before = prior.get(record?.record_id);
+                    if (before) {
+                      const parts = [];
+                      if (before.dy !== null) parts.push(`${t('chart.deltaY')} ${signed(before.dy)}`);
+                      if (isScatter && before.dx !== null) parts.push(`${t('chart.deltaX')} ${signed(before.dx)}`);
+                      if (parts.length === 0) return lines;
+                      lines.push(`${parts.join(' · ')} ${t('chart.since')} ${shortCommit(before.point.record)}`);
+                    }
+                    return lines;
                   },
                 },
               },
@@ -406,8 +429,8 @@ window.__ModuleLoader__.load({
                     grid: { color: gridColor, lineWidth: skin === 'lab' ? 1.4 : skin === 'paper' ? 0.45 : 0.8, tickColor: 'transparent' },
                     border: { color: gridColor },
                   }
-                : linearAxis(xMeta, isScatter ? { grace: '10%' } : {}),
-              y: linearAxis(yMeta, { grace: '8%' }),
+                : linearAxis(xMeta, xLog, isScatter ? { grace: '10%' } : {}),
+              y: linearAxis(yMeta, yLog, { grace: '8%' }),
             },
           },
           plugins: [trajectoryPlugin, {
@@ -473,11 +496,15 @@ window.__ModuleLoader__.load({
         return !last || stamp(r) >= stamp(last) ? r : last;
       }, null);
       const reading = current?.values?.[activeY];
+      const readingX = selectedPoint ? selectedPoint.x : current ? axisValue(current, xMeta) : null;
+      const readingY = selectedPoint ? selectedPoint.y : reading;
       const delta = skin === 'lab' && current ? comparableDelta(records, current, activeY) : null;
       const hash = r => String(r?.commit || '—').slice(0,7);
       const readingBar = current && h('header', {className:'ms-plot-head'},
         h('div',{className:'ms-plot-kicker'},t(selected ? 'chart.selection' : 'chart.latest'), ' · ',h('code',{ref:hashRef},hash(current))),
-        h('div',{className:'ms-plot-meter'},h('b',null,formatValue(reading)),h('span',null,axisTitle(yMeta))),
+        h('div',{className:'ms-plot-readings'},
+          isScatter && h('div',{className:'ms-plot-meter'},h('b',null,formatValue(readingX)),h('span',null,axisTitle(xMeta))),
+          h('div',{className:'ms-plot-meter'},h('b',null,formatValue(readingY)),h('span',null,axisTitle(yMeta)))),
         skin === 'lab' && h('div',{className:'ms-plot-delta'},delta ? `Δ ${delta.delta > 0 ? '+' : ''}${formatValue(delta.delta)} · ${t('chart.vs')} ${hash(delta.record)} · VERIFIED` : `Δ — · ${t('chart.noReference')}`),
         skin === 'paper' && h('blockquote',{className:'ms-plot-margin'},h('small',null,t('chart.margin')),h('div',null,current.hypothesis || t('chart.noHypothesis'))));
       const summary = selected && h('section', { 'aria-label': t('chart.selection'), style: { ...styles.row, display: 'grid', gridTemplateColumns: '1fr', gap: 5 } },
@@ -493,8 +520,29 @@ window.__ModuleLoader__.load({
         return h('div', { style: styles.chart }, h('div', { style: styles.chartNote }, t('empty.metrics')), summary);
       }
 
-      const select = (which, value, list, onChange) =>
-        h(
+      const optionText = (option) =>
+        option.labelKey ? t(option.labelKey) : metricText(t, 'metric', option);
+      const categoryName = (group) =>
+        group.label || (hasMessage(t.language, `category.${group.id}`) ? t(`category.${group.id}`) : group.id);
+      // Categories keep their first-appearance order; members keep the schema order.
+      const groupedOptions = (list) => {
+        const groups = [];
+        const index = new Map();
+        for (const option of list) {
+          const id = option.category || 'other';
+          let group = index.get(id);
+          if (!group) {
+            group = { id, label: option.categoryLabel || null, options: [] };
+            index.set(id, group);
+            groups.push(group);
+          }
+          group.options.push(option);
+        }
+        return groups;
+      };
+      const select = (which, value, list, onChange) => {
+        const groups = groupedOptions(list);
+        return h(
           'select',
           {
             'aria-label': which === 'x' ? t('chart.x') : t('chart.y'),
@@ -502,15 +550,42 @@ window.__ModuleLoader__.load({
             value,
             onChange: (event) => onChange(event.target.value),
           },
-          list.map((option) =>
+          groups.length > 1
+            ? groups.map((group) =>
+                h(
+                  'optgroup',
+                  { key: group.id, label: categoryName(group) },
+                  group.options.map((option) =>
+                    h('option', { key: option.key, value: option.key }, optionText(option)),
+                  ),
+                ),
+              )
+            : (groups[0]?.options ?? []).map((option) =>
+                h('option', { key: option.key, value: option.key }, optionText(option)),
+              ),
+        );
+      };
+      const scaleSwitch = (which, value, set, applicable) =>
+        h(
+          'span',
+          { className: 'ms-scale', role: 'group', 'aria-label': `${which === 'x' ? t('chart.x') : t('chart.y')} ${t('chart.log')}` },
+          ['linear', 'log'].map((kind) =>
             h(
-              'option',
-              { key: option.key, value: option.key },
-              option.labelKey ? t(option.labelKey) : metricText(t, 'metric', option),
+              'button',
+              {
+                key: kind,
+                type: 'button',
+                'aria-pressed': value === kind,
+                disabled: kind === 'log' && !applicable,
+                title: kind === 'log' && !applicable ? t('chart.logUnavailable') : undefined,
+                onClick: () => set(kind),
+              },
+              t(kind === 'log' ? 'chart.log' : 'chart.lin'),
             ),
           ),
         );
 
+      const lineXIsNumeric = isScatter || activeX !== COMMIT_KEY;
       const axisBar = h(
         'div',
         { style: styles.axisBar },
@@ -519,12 +594,14 @@ window.__ModuleLoader__.load({
           { style: styles.axisField },
           h('span', { style: styles.axisLabel }, t('chart.x')),
           select('x', activeX, isScatter ? yOptions : xOptions, isScatter ? setScatterX : setLineX),
+          lineXIsNumeric && scaleSwitch('x', xLog ? 'log' : 'linear', setXScale, xLogOk),
         ),
         h(
           'span',
           { style: styles.axisField },
           h('span', { style: styles.axisLabel }, t('chart.y')),
           select('y', activeY, yOptions, isScatter ? setScatterY : setLineY),
+          scaleSwitch('y', yLog ? 'log' : 'linear', setYScale, yLogOk),
         ),
       );
 

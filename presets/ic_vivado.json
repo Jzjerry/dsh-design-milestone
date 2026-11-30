@@ -4,7 +4,12 @@
   "description": "Area, timing and power metrics parsed from Vivado non-project batch reports, with clock constraints and the testbench protected.",
   "eval_pipeline": {
     "executable": "vivado",
-    "args": ["-mode", "batch", "-source", "scripts/run_synth_impl.tcl"],
+    "args": [
+      "-mode",
+      "batch",
+      "-source",
+      "scripts/run_synth_impl.tcl"
+    ],
     "cwd": ".",
     "timeout_sec": 3600,
     "use_worktree": true,
@@ -13,7 +18,10 @@
       "tb/**",
       "scripts/run_synth_impl.tcl"
     ],
-    "clean": ["build/reports", ".dsh/milestone/eval-out"]
+    "clean": [
+      "build/reports",
+      ".dsh/milestone/eval-out"
+    ]
   },
   "raw_metrics": {
     "lut": {
@@ -26,7 +34,8 @@
         "pattern": "\\|\\s*Slice LUTs\\s*\\|\\s*([0-9]+)\\s*\\|",
         "group": 1,
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "ff": {
       "label": "Slice registers",
@@ -38,7 +47,8 @@
         "pattern": "\\|\\s*Slice Registers\\s*\\|\\s*([0-9]+)\\s*\\|",
         "group": 1,
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "bram": {
       "label": "Block RAM tiles",
@@ -50,7 +60,8 @@
         "pattern": "\\|\\s*Block RAM Tile\\s*\\|\\s*([0-9]+)\\s*\\|",
         "group": 1,
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "wns": {
       "label": "Worst negative slack",
@@ -62,7 +73,8 @@
         "pattern": "WNS\\(ns\\)\\s+TNS\\(ns\\)[^\\n]*\\n\\s*([-0-9.]+)",
         "group": 1,
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "target_period": {
       "label": "Target clock period",
@@ -74,7 +86,8 @@
         "pattern": "create_clock[^\\n]*-period\\s+([0-9.]+)",
         "group": 1,
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "power_w": {
       "label": "Total on-chip power",
@@ -86,7 +99,8 @@
         "pattern": "Total On-Chip Power \\(W\\)\\s*\\|\\s*([0-9.]+)",
         "group": 1,
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     }
   },
   "derived_metrics": {
@@ -94,13 +108,15 @@
       "label": "Maximum frequency",
       "unit": "MHz",
       "goal": "maximize",
-      "expr": "1000.0 / (target_period - wns)"
+      "expr": "1000.0 / (target_period - wns)",
+      "category": "hardware"
     },
     "achieved_mhz": {
       "label": "Achieved frequency",
       "unit": "MHz",
       "goal": "maximize",
-      "expr": "1000.0 / target_period"
+      "expr": "1000.0 / target_period",
+      "category": "hardware"
     }
   },
   "constraints": [
@@ -116,5 +132,11 @@
       "severity": "hard",
       "description": "LUT usage must stay under the device budget"
     }
-  ]
+  ],
+  "categories": {
+    "hardware": {
+      "label": "RTL & timing",
+      "order": 30
+    }
+  }
 }

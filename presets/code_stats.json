@@ -4,12 +4,19 @@
   "description": "Tracks code size, structure and test health for an ordinary source repository using a small committed evaluation script.",
   "eval_pipeline": {
     "executable": "node",
-    "args": ["scripts/milestone/eval.mjs"],
+    "args": [
+      "scripts/milestone/eval.mjs"
+    ],
     "cwd": ".",
     "timeout_sec": 300,
     "use_worktree": true,
-    "protected_files": ["scripts/milestone/eval.mjs", "tests/**"],
-    "clean": [".dsh/milestone/eval-out"]
+    "protected_files": [
+      "scripts/milestone/eval.mjs",
+      "tests/**"
+    ],
+    "clean": [
+      ".dsh/milestone/eval-out"
+    ]
   },
   "templates": {
     "scripts/milestone/eval.mjs": "templates/code_stats/eval.mjs"
@@ -24,7 +31,8 @@
         "type": "jsonpath",
         "path": "$.total_loc",
         "dtype": "int"
-      }
+      },
+      "category": "code"
     },
     "code_files": {
       "label": "Tracked source files",
@@ -35,7 +43,8 @@
         "type": "jsonpath",
         "path": "$.code_files",
         "dtype": "int"
-      }
+      },
+      "category": "code"
     },
     "max_file_loc": {
       "label": "Largest file",
@@ -46,7 +55,8 @@
         "type": "jsonpath",
         "path": "$.max_file_loc",
         "dtype": "int"
-      }
+      },
+      "category": "code"
     },
     "test_pass_rate": {
       "label": "Test pass rate",
@@ -57,7 +67,8 @@
         "type": "jsonpath",
         "path": "$.test_pass_rate",
         "dtype": "float"
-      }
+      },
+      "category": "tests"
     }
   },
   "derived_metrics": {
@@ -65,7 +76,8 @@
       "label": "Average file size",
       "unit": "lines/file",
       "goal": "minimize",
-      "expr": "total_loc / code_files"
+      "expr": "total_loc / code_files",
+      "category": "code"
     }
   },
   "constraints": [
@@ -75,5 +87,15 @@
       "severity": "hard",
       "description": "The whole test suite must pass"
     }
-  ]
+  ],
+  "categories": {
+    "code": {
+      "label": "Code size",
+      "order": 30
+    },
+    "tests": {
+      "label": "Tests",
+      "order": 40
+    }
+  }
 }

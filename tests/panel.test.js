@@ -15,6 +15,8 @@ import {
   niceScale,
   pickScatterAxes,
   groupBySession,
+  logApplicable,
+  previousPoints,
 } from '../src/shared/chart-math.js';
 import { foldEvents, sampleAt, sessionSamples, summarizeSession } from '../src/host/telemetry.js';
 import { MESSAGES, hasMessage, normalizeLocale, translate } from '../src/shared/i18n.js';
@@ -251,4 +253,42 @@ test('records group by session, keeping commit order inside each group', () => {
     ['s1', [1, 3]],
     ['s2', [2]],
   ]);
+});
+
+test('axis options carry a category so the panel can group them', () => {
+  const options = axisOptions({
+    metrics: [
+      { name: 'total_loc', label: 'Total lines', unit: 'lines', category: 'code', categoryLabel: 'Code size' },
+      { name: 'test_pass_rate', label: 'Pass rate', unit: 'ratio', category: 'tests', categoryLabel: null },
+    ],
+  });
+  assert.equal(options.x.find(option => option.key === COMMIT_KEY).category, 'git');
+  assert.equal(options.x.find(option => option.key === TIME_KEY).category, 'git');
+  assert.equal(options.x.find(option => option.key === TELEMETRY_AXES[0].key).category, 'dsh');
+  const loc = options.y.find(option => option.key === 'total_loc');
+  assert.equal(loc.category, 'code');
+  assert.equal(loc.categoryLabel, 'Code size');
+  assert.equal(options.y.find(option => option.key === 'test_pass_rate').category, 'tests');
+});
+
+test('log axes reject zero, negative and non-numeric samples', () => {
+  assert.equal(logApplicable([1, 10, 0.5]), true);
+  assert.equal(logApplicable([1, 0]), false);
+  assert.equal(logApplicable([-1, 5]), false);
+  assert.equal(logApplicable(['a3f91c8', '0b2e04d']), false);
+  assert.equal(logApplicable([]), false);
+});
+
+test('the previous point follows commit order, not array order', () => {
+  const points = [
+    { x: 3, y: 30, order: 2, record: { record_id: 'c', commit: 'ccccccc' } },
+    { x: 1, y: 10, order: 0, record: { record_id: 'a', commit: 'aaaaaaa' } },
+    { x: 2, y: 22, order: 1, record: { record_id: 'b', commit: 'bbbbbbb' } },
+  ];
+  const previous = previousPoints(points);
+  assert.equal(previous.get('a'), undefined);
+  assert.equal(previous.get('b').dy, 12);
+  assert.equal(previous.get('b').dx, 1);
+  assert.equal(previous.get('c').dy, 8);
+  assert.equal(previous.get('c').point.record.record_id, 'b');
 });

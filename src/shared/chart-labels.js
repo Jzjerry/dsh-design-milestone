@@ -10,6 +10,11 @@ export const chartLabels = {
     'chart.details': 'View full record',
     'chart.commitMessage': 'Commit message',
     'chart.noCommitMessage': 'Not recorded for this commit',
+    'chart.lin': 'Linear', 'chart.log': 'Log',
+    'chart.logUnavailable': 'Log needs strictly positive values',
+    'chart.deltaX': 'ΔX', 'chart.deltaY': 'ΔY', 'chart.since': 'vs',
+    'category.git': 'Git', 'category.dsh': 'DSH', 'category.code': 'Code size',
+    'category.tests': 'Tests', 'category.hardware': 'Hardware', 'category.other': 'Other',
   },
   'zh-CN': {
     'chart.choosePoint': '选择数据点',
@@ -22,5 +27,10 @@ export const chartLabels = {
     'chart.details': '查看完整记录',
     'chart.commitMessage': '提交说明',
     'chart.noCommitMessage': '该提交未记录说明',
+    'chart.lin': '线性', 'chart.log': '对数',
+    'chart.logUnavailable': '对数轴要求全部数值大于 0',
+    'chart.deltaX': 'ΔX', 'chart.deltaY': 'ΔY', 'chart.since': '对比',
+    'category.git': 'Git', 'category.dsh': 'DSH', 'category.code': '代码统计',
+    'category.tests': '测试', 'category.hardware': '硬件', 'category.other': '其他',
   },
 };

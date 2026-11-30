@@ -41,7 +41,12 @@ export function createToolDefinitions(service, meta) {
           },
           overrides: {
             type: 'object',
-            description: 'Optional partial overrides for derived_metrics, constraints or eval_pipeline.',
+            description:
+              'Optional partial overrides for raw_metrics, derived_metrics, categories, constraints or eval_pipeline. ' +
+              'Register or extend metrics here; give a metric a "category" to select a declared category or create a new one, ' +
+              'and declare its label/order under "categories" (for example {"categories":{"profiling":{"label":"Profiling","order":50}}, ' +
+              '"raw_metrics":{"cache_miss":{"category":"profiling","label":"Cache miss rate","unit":"ratio","goal":"minimize",' +
+              '"extractor":{"source_file":"bench/report.json","type":"jsonpath","path":"$.miss","dtype":"float"}}}}).',
             additionalProperties: true,
           },
         },
@@ -217,7 +222,9 @@ This repository tracks version metrics with Milestone.
 5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.`;
 
 function renderInit(value) {
-  const metrics = (value.metrics ?? []).map((metric) => `${metric.name} (${metric.goal}, ${metric.unit})`).join(', ');
+  const metrics = (value.metrics ?? [])
+    .map((metric) => `${metric.name} (${metric.goal}, ${metric.unit}${metric.category ? `, ${metric.category}` : ''})`)
+    .join(', ');
   return [
     `Milestone initialised for ${value.project_name} using preset ${value.preset}.`,
     `baseline ${value.baseline_id} at ${value.commit ? value.commit.slice(0, 7) : 'no commit yet'}`,

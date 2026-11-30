@@ -296,6 +296,8 @@ export class MilestoneService {
         unit: metric.unit,
         goal: metric.goal,
         kind: metric.kind,
+        category: metric.category,
+        categoryLabel: metric.categoryLabel,
       })),
       protected_files: schema.eval_pipeline.protected_files,
       template_warning: args.installTemplates === false ? undefined : this.templateWarning(schema),

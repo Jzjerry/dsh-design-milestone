@@ -19,8 +19,8 @@ export const COMMIT_KEY = '__commit__';
 export const TIME_KEY = '__time__';
 
 export const TELEMETRY_AXES = [
-  { key: '__turns__', labelKey: 'axis.turns', source: 'telemetry', field: 'turns', unit: '' },
-  { key: '__tokens__', labelKey: 'axis.tokens', source: 'telemetry', field: 'tokens', unit: '' },
+  { key: '__turns__', labelKey: 'axis.turns', source: 'telemetry', field: 'turns', unit: '', category: 'dsh' },
+  { key: '__tokens__', labelKey: 'axis.tokens', source: 'telemetry', field: 'tokens', unit: '', category: 'dsh' },
   {
     key: '__duration__',
     labelKey: 'axis.duration',
@@ -28,6 +28,7 @@ export const TELEMETRY_AXES = [
     field: 'elapsed_ms',
     divisor: 60000,
     unit: 'min',
+    category: 'dsh',
   },
 ];
 
@@ -47,16 +48,51 @@ export function axisOptions(data) {
     label: metric.label || metric.name,
     unit: metric.unit || '',
     source: 'value',
+    category: metric.category || 'other',
+    categoryLabel: metric.categoryLabel ?? null,
   }));
   return {
     x: [
-      { key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' },
-      { key: TIME_KEY, labelKey: 'axis.time', source: 'time', unit: '' },
+      { key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '', category: 'git' },
+      { key: TIME_KEY, labelKey: 'axis.time', source: 'time', unit: '', category: 'git' },
       ...TELEMETRY_AXES,
       ...metrics,
     ],
     y: metrics,
   };
+}
+
+/**
+ * Log axes require strictly positive values; a single zero or negative sample
+ * makes the axis unusable instead of silently dropping points.
+ *
+ * @param {readonly unknown[]} values
+ */
+export function logApplicable(values) {
+  return values.length > 0 && values.every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0);
+}
+
+/**
+ * Delta against the immediately preceding point in commit order, keyed by
+ * record id, so a tooltip can compare a point with the run before it.
+ *
+ * @param {readonly { x: unknown, y: unknown, order: number, record: { record_id: string } }[]} points
+ */
+export function previousPoints(points) {
+  const ranked = [...(points || [])].sort((a, b) => a.order - b.order);
+  const previous = new Map();
+  let last = null;
+  for (const point of ranked) {
+    if (last) {
+      previous.set(point.record?.record_id, {
+        point: last,
+        dx: typeof point.x === 'number' && typeof last.x === 'number' ? point.x - last.x : null,
+        dy: typeof point.y === 'number' && typeof last.y === 'number' ? point.y - last.y : null,
+      });
+    }
+    last = point;
+  }
+  return previous;
 }
 
 function numeric(value) {

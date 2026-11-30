@@ -11,7 +11,9 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
 
 - `milestone_init_project` writes the evaluation schema for a preset
   (`code_stats`, `gpu_kernel` or `ic_vivado`), excludes the local store from
-  Git, and locks the baseline environment hash.
+  Git, and locks the baseline environment hash. Its `overrides` accept
+  `raw_metrics` and `categories`, so a new metric can select a declared
+  category or create one by naming it.
 - `milestone_run_eval` pins the working tree to a commit, runs the pipeline in a
   detached `git worktree`, extracts raw metrics with regex, JSONPath or CSV
   extractors, evaluates derived formulas and hard constraints, and stores a
@@ -44,6 +46,14 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
    record.
 
 ## Reading the side panel
+
+Axis menus group metrics by category: **Git** (commit order and time), **DSH**
+(turns, tokens and Session time), plus the schema's own categories such as
+**Code size** and **Tests**. A metric with no declared category is inferred or
+falls back to **Other**. Each numeric axis switches between a linear and a log
+scale; log is offered only when every plotted value is strictly positive.
+**Trade-offs** shows both the X and the Y reading, and hovering a point reports
+its distance from the previous point in commit order.
 
 Open **Milestone → Appearance** to choose a reading style. **Brief** emphasizes the selected metric, **Signal desk** adds a crosshair and the difference from a comparable verified evaluation when available, and **Field notes** puts the hypothesis first. Selecting a point opens its summary; **View full record** locates its evaluation in the folded commit archive. Use **Show in chart** to return.
 

@@ -66,10 +66,12 @@ export function buildSchema({ preset, projectName, definition, overrides = {} })
     preset,
     created_at: new Date().toISOString(),
     eval_pipeline: { ...definition.eval_pipeline, ...(overrides.eval_pipeline ?? {}) },
-    raw_metrics: { ...definition.raw_metrics },
+    raw_metrics: { ...definition.raw_metrics, ...(overrides.raw_metrics ?? {}) },
     derived_metrics: { ...definition.derived_metrics, ...(overrides.derived_metrics ?? {}) },
     constraints: overrides.constraints ?? definition.constraints ?? [],
   };
+  const categories = { ...definition.categories, ...(overrides.categories ?? {}) };
+  if (Object.keys(categories).length > 0) schema.categories = categories;
   return validateSchema(schema);
 }
 
@@ -112,6 +114,33 @@ export function validateSchema(input) {
   pipeline.protected_files = asStringArray(pipeline.protected_files ?? [], 'eval_pipeline.protected_files');
   pipeline.clean = asStringArray(pipeline.clean ?? [], 'eval_pipeline.clean');
 
+  // Categories are optional: an old schema without them keeps its hash, and a
+  // declared or referenced category is normalized before metrics read it.
+  const categories = {};
+  if (schema.categories !== undefined) {
+    if (!schema.categories || typeof schema.categories !== 'object' || Array.isArray(schema.categories)) {
+      throw invalid('categories must be an object keyed by category id');
+    }
+    for (const [id, category] of Object.entries(schema.categories)) {
+      if (!NAME_PATTERN.test(id)) throw invalid(`category id '${id}' must be an identifier`);
+      const entry = category && typeof category === 'object' ? category : {};
+      categories[id] = {
+        label: String(entry.label ?? id),
+        order: Number.isFinite(Number(entry.order)) ? Number(entry.order) : 999,
+      };
+    }
+  }
+
+  // A metric may select a declared category or create one by naming it.
+  const declareCategory = (metric, name) => {
+    if (metric.category === undefined || metric.category === null || metric.category === '') return;
+    metric.category = String(metric.category);
+    if (!NAME_PATTERN.test(metric.category)) {
+      throw invalid(`metric '${name}' has an invalid category id '${metric.category}'`);
+    }
+    if (!categories[metric.category]) categories[metric.category] = { label: metric.category, order: 999 };
+  };
+
   // Raw metrics
   const raw = schema.raw_metrics ?? {};
   if (typeof raw !== 'object' || Array.isArray(raw)) throw invalid('raw_metrics must be an object');
@@ -124,6 +153,7 @@ export function validateSchema(input) {
       throw invalid(`raw metric '${name}' has an invalid goal`, { goal: metric.goal });
     }
     metric.goal = metric.goal ?? 'none';
+    declareCategory(metric, name);
     const extractor = metric.extractor;
     if (!extractor || typeof extractor !== 'object') throw invalid(`raw metric '${name}' needs an extractor`);
     if (!EXTRACTOR_TYPES.has(extractor.type)) {
@@ -163,6 +193,7 @@ export function validateSchema(input) {
       throw invalid(`derived metric '${name}' has an invalid goal`, { goal: metric.goal });
     }
     metric.goal = metric.goal ?? 'none';
+    declareCategory(metric, name);
     const compiled = compileExpression(metric.expr);
     if (compiled.isPredicate) throw invalid(`derived metric '${name}' must produce a number, not a predicate`);
     for (const dep of compiled.deps) {
@@ -198,6 +229,8 @@ export function validateSchema(input) {
   }
 
   schema.constraints = constraints;
+  if (Object.keys(categories).length > 0) schema.categories = categories;
+  else delete schema.categories;
 
   // Compile once so dependency cycles surface at validation time.
   compileAll(schema.derived_metrics, schema.constraints);
@@ -210,16 +243,39 @@ export function schemaHash(schema) {
   return sha256(canonicalJson(stable));
 }
 
+/** Categories a schema may omit; the panel still groups those metrics sensibly. */
+const INFERRED_CATEGORIES = [
+  [/test|coverage|pass_rate/i, 'tests'],
+  [/loc|file|lines|complexity/i, 'code'],
+  [/lut|ff|bram|wns|tns|fmax|power|period|latency|throughput|gflops|tflops|reg|smem|dtype|error|^[mnkv]$/i, 'hardware'],
+];
+
+/** @param {string} name */
+export function inferCategory(name) {
+  for (const [pattern, category] of INFERRED_CATEGORIES) {
+    if (pattern.test(String(name))) return category;
+  }
+  return 'other';
+}
+
+/**
+ * @param {Record<string, any>} schema
+ * @param {string} category
+ */
+function categoryLabel(schema, category) {
+  return schema.categories?.[category]?.label ?? null;
+}
+
 /** @param {Record<string, any>} schema */
 export function metricCatalog(schema) {
-  /** @type {Record<string, { name: string, label: string, unit: string, goal: string, kind: 'raw' | 'derived' }>} */
+  /** @type {Record<string, { name: string, label: string, unit: string, goal: string, kind: 'raw' | 'derived', category: string, categoryLabel: string | null }>} */
   const catalog = {};
-  for (const [name, metric] of Object.entries(schema.raw_metrics ?? {})) {
-    catalog[name] = { name, label: metric.label, unit: metric.unit, goal: metric.goal, kind: 'raw' };
-  }
-  for (const [name, metric] of Object.entries(schema.derived_metrics ?? {})) {
-    catalog[name] = { name, label: metric.label, unit: metric.unit, goal: metric.goal, kind: 'derived' };
-  }
+  const entry = (name, metric, kind) => {
+    const category = metric.category || inferCategory(name);
+    catalog[name] = { name, label: metric.label, unit: metric.unit, goal: metric.goal, kind, category, categoryLabel: categoryLabel(schema, category) };
+  };
+  for (const [name, metric] of Object.entries(schema.raw_metrics ?? {})) entry(name, metric, 'raw');
+  for (const [name, metric] of Object.entries(schema.derived_metrics ?? {})) entry(name, metric, 'derived');
   return catalog;
 }
 

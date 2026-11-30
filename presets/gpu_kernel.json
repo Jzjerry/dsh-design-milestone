@@ -4,12 +4,21 @@
   "description": "Latency, occupancy proxy and numeric accuracy for a CUDA or Triton kernel benchmark, guarded by a hard precision constraint.",
   "eval_pipeline": {
     "executable": "python3",
-    "args": ["bench/milestone_eval.py", "--json", ".dsh/milestone/eval-out/gpu.json"],
+    "args": [
+      "bench/milestone_eval.py",
+      "--json",
+      ".dsh/milestone/eval-out/gpu.json"
+    ],
     "cwd": ".",
     "timeout_sec": 900,
     "use_worktree": true,
-    "protected_files": ["bench/**", "tests/golden/**"],
-    "clean": [".dsh/milestone/eval-out"]
+    "protected_files": [
+      "bench/**",
+      "tests/golden/**"
+    ],
+    "clean": [
+      ".dsh/milestone/eval-out"
+    ]
   },
   "raw_metrics": {
     "latency_us": {
@@ -21,7 +30,8 @@
         "type": "jsonpath",
         "path": "$.latency_us",
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "p99_us": {
       "label": "p99 latency",
@@ -32,7 +42,8 @@
         "type": "jsonpath",
         "path": "$.p99_us",
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "reg_per_thread": {
       "label": "Registers per thread",
@@ -43,7 +54,8 @@
         "type": "jsonpath",
         "path": "$.reg_per_thread",
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "smem_kb": {
       "label": "Shared memory",
@@ -54,7 +66,8 @@
         "type": "jsonpath",
         "path": "$.smem_kb",
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "max_abs_error": {
       "label": "Max absolute error",
@@ -65,7 +78,8 @@
         "type": "jsonpath",
         "path": "$.max_abs_error",
         "dtype": "float"
-      }
+      },
+      "category": "hardware"
     },
     "m": {
       "label": "Problem M",
@@ -76,7 +90,8 @@
         "type": "jsonpath",
         "path": "$.problem.m",
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "n": {
       "label": "Problem N",
@@ -87,7 +102,8 @@
         "type": "jsonpath",
         "path": "$.problem.n",
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     },
     "k": {
       "label": "Problem K",
@@ -98,7 +114,8 @@
         "type": "jsonpath",
         "path": "$.problem.k",
         "dtype": "int"
-      }
+      },
+      "category": "hardware"
     }
   },
   "derived_metrics": {
@@ -106,13 +123,15 @@
       "label": "Throughput",
       "unit": "TFLOPS",
       "goal": "maximize",
-      "expr": "2 * m * n * k / (latency_us * 1000000)"
+      "expr": "2 * m * n * k / (latency_us * 1000000)",
+      "category": "hardware"
     },
     "registers_per_sm": {
       "label": "Register pressure proxy",
       "unit": "regs",
       "goal": "minimize",
-      "expr": "reg_per_thread * 8"
+      "expr": "reg_per_thread * 8",
+      "category": "hardware"
     }
   },
   "constraints": [
@@ -122,5 +141,11 @@
       "severity": "hard",
       "description": "Kernel output must stay within 1e-3 of the FP32 golden result"
     }
-  ]
+  ],
+  "categories": {
+    "hardware": {
+      "label": "GPU kernel",
+      "order": 30
+    }
+  }
 }
