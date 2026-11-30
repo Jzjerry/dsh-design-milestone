@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Milestone">
+  <title>Milestone</title>
+  <rect x="0" y="0" width="64" height="64" rx="14" fill="#12252e"/>
+  <path d="M10 48 L18 40 L26 43 L34 30 L42 33 L50 18" fill="none" stroke="#3ecf8e" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="18" cy="40" r="3" fill="#8ad9b6"/>
+  <circle cx="34" cy="30" r="3" fill="#8ad9b6"/>
+  <circle cx="50" cy="18" r="4" fill="#ffd166"/>
+  <rect x="46" y="6" width="8" height="4" rx="1" fill="#ffd166"/>
+</svg>

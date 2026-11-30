@@ -1,0 +1,158 @@
+/**
+ * Host half of the Milestone bundle.
+ *
+ * Registers the four Agent tools, the baseline write guard and the loop
+ * guidance. All behaviour lives in {@link MilestoneService} so that the panel,
+ * the tests and the tools exercise one implementation.
+ */
+import fs from 'node:fs/promises';
+import { registerPanelRoute } from './panel.js';
+import { createToolDefinitions, SYSTEM_PROMPT } from './tools.js';
+import { MilestoneService } from './service.js';
+
+export const name = 'milestone';
+
+/** Hard dependencies: without them the plugin stays inactive instead of throwing. */
+export const inject = ['tools', 'subprocess'];
+
+const DEFAULTS = {
+  milestoneDir: '.dsh/milestone',
+  maxOutputBytes: 262_144,
+  maxArtifactBytes: 2 * 1024 * 1024,
+  protectFiles: true,
+};
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {Record<string, any>} config
+ */
+export function apply(ctx, config = {}) {
+  const settings = { ...DEFAULTS, ...config };
+  const subprocess = ctx.subprocess;
+  const sandbox = ctx.get('sandbox');
+  const workingDirectory = ctx.get('workingDirectory');
+  const systemPrompt = ctx.get('systemPrompt');
+
+  const exec = makeExec({ subprocess, sandbox });
+
+  const service = new MilestoneService({
+    fs,
+    exec,
+    config: settings,
+    logger: {
+      info: (message) => ctx.logger?.info?.(`[milestone] ${message}`),
+      warn: (message) => ctx.logger?.warn?.(`[milestone] ${message}`),
+    },
+    resolveWorkingDirectory: async (agent) => {
+      if (workingDirectory?.ensure) return workingDirectory.ensure(agent);
+      const session = ctx.get('sessions')?.get?.(agent?.id);
+      const cwd = session?.header?.cwd;
+      if (typeof cwd === 'string' && cwd !== '') return cwd;
+      throw new Error('No working directory service is available for this Session');
+    },
+  });
+
+  ctx.effect(() => {
+    const disposers = createToolDefinitions(service, { version: '0.1.0' }).map((definition) =>
+      ctx.tools.register(definition),
+    );
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  });
+
+  if (settings.protectFiles !== false) {
+    ctx.effect(() =>
+      ctx.tools.guard((execution) =>
+        service.protectionDenial(execution.agent, execution.name, execution.arguments),
+      ),
+    );
+  }
+
+  if (systemPrompt) {
+    ctx.effect(() =>
+      systemPrompt.section({
+        name: 'milestone-loop',
+        order: 950,
+        text: () => SYSTEM_PROMPT,
+      }),
+    );
+  }
+
+  if (settings.panel !== false) {
+    ctx.effect(() => registerPanelRoute({ ctx, service }) ?? (() => {}));
+  }
+
+  // Warm the protection matcher as soon as an Agent exists, so a write attempt
+  // before the first tool call is already covered. Deliberately not awaited:
+  // agent creation must never wait on a Git round-trip.
+  ctx.on('agent/created', ({ agent }) => {
+    void service.projectState(agent).catch(() => {
+      // A Session outside a Git repository simply has no Milestone state.
+    });
+    return undefined;
+  });
+
+  return service;
+}
+
+/**
+ * Adapt the DSH subprocess service to the plain `exec` shape the engine and the
+ * Git adapter expect, optionally confining the evaluation through the sandbox.
+ *
+ * @param {{ subprocess: any, sandbox: any }} services
+ * @returns {import('./git.js').ExecFn}
+ */
+function makeExec({ subprocess, sandbox }) {
+  const exec = async (argv, { cwd, timeoutMs, signal, confine } = {}) => {
+    let finalArgv = [...argv];
+    let enforcement = 'none';
+    if (confine && sandbox) {
+      const policy = { mode: 'workspace-write', workspaceRoot: cwd, additionalWritableRoots: [] };
+      const confined = await sandbox.confine(finalArgv, policy, signal);
+      finalArgv = confined.argv;
+      enforcement = confined.enforcement ?? 'partial';
+    }
+    const executable = await subprocess.resolveExecutable(finalArgv[0], undefined, signal);
+    const handle = subprocess.spawn({
+      argv: [executable, ...finalArgv.slice(1)],
+      cwd,
+      stdio: {
+        stdin: 'ignore',
+        stdout: { maxBytes: 512 * 1024 },
+        stderr: { maxBytes: 256 * 1024 },
+      },
+      graceMs: 2000,
+      signal,
+    });
+    let timedOut = false;
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          try {
+            handle.terminate();
+          } catch {
+            /* already gone */
+          }
+        }, timeoutMs)
+      : undefined;
+    timer?.unref?.();
+    let outcome;
+    try {
+      outcome = await handle.done;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const stdout = handle.collected?.stdout?.readFrom(0).text ?? '';
+    const stderr = handle.collected?.stderr?.readFrom(0).text ?? '';
+    return {
+      code: timedOut ? null : outcome.exitCode,
+      stdout,
+      stderr: timedOut ? `${stderr}\n[terminated after ${timeoutMs} ms]` : stderr,
+      timedOut,
+      enforcement,
+    };
+  };
+  exec.sandboxAvailable = Boolean(sandbox);
+  return exec;
+}

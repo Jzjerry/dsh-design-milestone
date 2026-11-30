@@ -1,0 +1,120 @@
+{
+  "preset": "ic_vivado",
+  "title": "FPGA design with Vivado",
+  "description": "Area, timing and power metrics parsed from Vivado non-project batch reports, with clock constraints and the testbench protected.",
+  "eval_pipeline": {
+    "executable": "vivado",
+    "args": ["-mode", "batch", "-source", "scripts/run_synth_impl.tcl"],
+    "cwd": ".",
+    "timeout_sec": 3600,
+    "use_worktree": true,
+    "protected_files": [
+      "constraints/**",
+      "tb/**",
+      "scripts/run_synth_impl.tcl"
+    ],
+    "clean": ["build/reports", ".dsh/milestone/eval-out"]
+  },
+  "raw_metrics": {
+    "lut": {
+      "label": "Slice LUTs",
+      "unit": "count",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": "build/reports/utilization.rpt",
+        "type": "regex",
+        "pattern": "\\|\\s*Slice LUTs\\s*\\|\\s*([0-9]+)\\s*\\|",
+        "group": 1,
+        "dtype": "int"
+      }
+    },
+    "ff": {
+      "label": "Slice registers",
+      "unit": "count",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": "build/reports/utilization.rpt",
+        "type": "regex",
+        "pattern": "\\|\\s*Slice Registers\\s*\\|\\s*([0-9]+)\\s*\\|",
+        "group": 1,
+        "dtype": "int"
+      }
+    },
+    "bram": {
+      "label": "Block RAM tiles",
+      "unit": "count",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": "build/reports/utilization.rpt",
+        "type": "regex",
+        "pattern": "\\|\\s*Block RAM Tile\\s*\\|\\s*([0-9]+)\\s*\\|",
+        "group": 1,
+        "dtype": "int"
+      }
+    },
+    "wns": {
+      "label": "Worst negative slack",
+      "unit": "ns",
+      "goal": "maximize",
+      "extractor": {
+        "source_file": "build/reports/timing_summary.rpt",
+        "type": "regex",
+        "pattern": "WNS\\(ns\\)\\s+TNS\\(ns\\)[^\\n]*\\n\\s*([-0-9.]+)",
+        "group": 1,
+        "dtype": "float"
+      }
+    },
+    "target_period": {
+      "label": "Target clock period",
+      "unit": "ns",
+      "goal": "none",
+      "extractor": {
+        "source_file": "constraints/top.xdc",
+        "type": "regex",
+        "pattern": "create_clock[^\\n]*-period\\s+([0-9.]+)",
+        "group": 1,
+        "dtype": "float"
+      }
+    },
+    "power_w": {
+      "label": "Total on-chip power",
+      "unit": "W",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": "build/reports/power.rpt",
+        "type": "regex",
+        "pattern": "Total On-Chip Power \\(W\\)\\s*\\|\\s*([0-9.]+)",
+        "group": 1,
+        "dtype": "float"
+      }
+    }
+  },
+  "derived_metrics": {
+    "fmax_mhz": {
+      "label": "Maximum frequency",
+      "unit": "MHz",
+      "goal": "maximize",
+      "expr": "1000.0 / (target_period - wns)"
+    },
+    "achieved_mhz": {
+      "label": "Achieved frequency",
+      "unit": "MHz",
+      "goal": "maximize",
+      "expr": "1000.0 / target_period"
+    }
+  },
+  "constraints": [
+    {
+      "id": "timing_met",
+      "expr": "wns >= 0",
+      "severity": "hard",
+      "description": "Timing must close with non-negative worst negative slack"
+    },
+    {
+      "id": "lut_budget",
+      "expr": "lut <= 50000",
+      "severity": "hard",
+      "description": "LUT usage must stay under the device budget"
+    }
+  ]
+}

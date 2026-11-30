@@ -1,0 +1,79 @@
+{
+  "preset": "code_stats",
+  "title": "Software engineering metrics",
+  "description": "Tracks code size, structure and test health for an ordinary source repository using a small committed evaluation script.",
+  "eval_pipeline": {
+    "executable": "node",
+    "args": ["scripts/milestone/eval.mjs"],
+    "cwd": ".",
+    "timeout_sec": 300,
+    "use_worktree": true,
+    "protected_files": ["scripts/milestone/eval.mjs", "tests/**"],
+    "clean": [".dsh/milestone/eval-out"]
+  },
+  "templates": {
+    "scripts/milestone/eval.mjs": "templates/code_stats/eval.mjs"
+  },
+  "raw_metrics": {
+    "total_loc": {
+      "label": "Total lines of code",
+      "unit": "lines",
+      "goal": "none",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/code-stats.json",
+        "type": "jsonpath",
+        "path": "$.total_loc",
+        "dtype": "int"
+      }
+    },
+    "code_files": {
+      "label": "Tracked source files",
+      "unit": "files",
+      "goal": "none",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/code-stats.json",
+        "type": "jsonpath",
+        "path": "$.code_files",
+        "dtype": "int"
+      }
+    },
+    "max_file_loc": {
+      "label": "Largest file",
+      "unit": "lines",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/code-stats.json",
+        "type": "jsonpath",
+        "path": "$.max_file_loc",
+        "dtype": "int"
+      }
+    },
+    "test_pass_rate": {
+      "label": "Test pass rate",
+      "unit": "ratio",
+      "goal": "maximize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/code-stats.json",
+        "type": "jsonpath",
+        "path": "$.test_pass_rate",
+        "dtype": "float"
+      }
+    }
+  },
+  "derived_metrics": {
+    "avg_file_loc": {
+      "label": "Average file size",
+      "unit": "lines/file",
+      "goal": "minimize",
+      "expr": "total_loc / code_files"
+    }
+  },
+  "constraints": [
+    {
+      "id": "tests_green",
+      "expr": "test_pass_rate >= 1",
+      "severity": "hard",
+      "description": "The whole test suite must pass"
+    }
+  ]
+}

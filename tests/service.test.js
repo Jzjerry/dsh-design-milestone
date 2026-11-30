@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { MilestoneService } from '../src/host/service.js';
+import { makeExec, makeRepo, silentLogger } from './helpers.js';
+
+const AGENT = { id: 'session_test' };
+
+async function setup() {
+  const repo = await makeRepo();
+  const service = new MilestoneService({
+    fs,
+    exec: makeExec(),
+    config: { milestoneDir: '.dsh/milestone' },
+    logger: silentLogger,
+    resolveWorkingDirectory: async () => repo.root,
+  });
+  return { repo, service };
+}
+
+async function initWithTemplate(repo, service) {
+  const result = await service.initProject({ preset: 'code_stats' }, { agent: AGENT });
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'add milestone eval script');
+  return result;
+}
+
+test('initialises a project, locks a baseline and refuses a second init', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  assert.equal(initialized.preset, 'code_stats');
+  assert.match(initialized.baseline_id, /^bl_/);
+  assert.ok(initialized.metrics.some((metric) => metric.name === 'test_pass_rate'));
+
+  const schema = JSON.parse(await fs.readFile(path.join(repo.root, '.dsh/milestone/schema.json'), 'utf8'));
+  assert.equal(schema.schema_version, 1);
+
+  const exclude = await fs.readFile(path.join(repo.root, '.git/info/exclude'), 'utf8');
+  assert.match(exclude, /\.dsh\/milestone\//);
+
+  await assert.rejects(
+    () => service.initProject({ preset: 'code_stats' }, { agent: AGENT }),
+    (error) => error.code === 'ALREADY_INITIALIZED',
+  );
+});
+
+test('hosted run stores a VERIFIED record with real extracted values', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+
+  const result = await service.runEval(
+    { hypothesis: 'Baseline measurement before changing anything' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(result.status, 'succeeded');
+  const record = result.record;
+  assert.equal(record.trust_level, 'VERIFIED');
+  assert.equal(record.isolation, 'worktree');
+  assert.ok(record.values.total_loc > 0);
+  assert.ok(record.values.code_files >= 1);
+  assert.equal(record.values.test_pass_rate, 1);
+  assert.equal(record.constraints_passed, true);
+  assert.equal(record.failed_constraints.length, 0);
+  assert.match(record.record_hash, /^sha256:/);
+
+  const history = await service.queryHistory({}, { agent: AGENT });
+  assert.equal(history.total, 1);
+  assert.equal(history.records[0].record_id, record.record_id);
+
+  const pareto = await service.queryPareto({}, { agent: AGENT });
+  assert.equal(pareto.frontier.length, 1);
+  assert.equal(pareto.considered, 1);
+
+  const annotated = await service.annotate(
+    { recordId: record.record_id, observation: 'Baseline: no optimisation applied yet.' },
+    { agent: AGENT },
+  );
+  assert.equal(annotated.agent_notes.observation, 'Baseline: no optimisation applied yet.');
+});
+
+test('changing a protected file after the baseline taints later runs', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+
+  const file = path.join(repo.root, 'scripts/milestone/eval.mjs');
+  await fs.appendFile(file, '\n// tweaked after baseline\n', 'utf8');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'tamper with eval script');
+
+  const result = await service.runEval(
+    { hypothesis: 'Measurement after editing the evaluation script itself' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(result.record.trust_level, 'TAINTED');
+  const pareto = await service.queryPareto({}, { agent: AGENT });
+  assert.equal(pareto.frontier.length, 0);
+  assert.ok(pareto.excluded.some((entry) => entry.reason === 'TRUST_TAINTED'));
+});
+
+test('an uncommitted change outside the pinned commit taints the run', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await repo.write('notes.txt', 'scratch\n');
+
+  const result = await service.runEval(
+    { hypothesis: 'Measurement with unrelated uncommitted work present' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(result.record.trust_level, 'TAINTED');
+  assert.match(result.record.isolation, /worktree/);
+});
+
+test('a failing pipeline produces no record and reports its exit code', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await repo.write('scripts/milestone/eval.mjs', 'process.exit(3);\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'break the eval script');
+
+  await assert.rejects(
+    () =>
+      service.runEval({ hypothesis: 'This run is expected to fail on purpose' }, { agent: AGENT, sessionId: AGENT.id }),
+    (error) => error.code === 'RUN_FAILED' && /exited with code 3/.test(error.message),
+  );
+
+  const history = await service.queryHistory({}, { agent: AGENT });
+  assert.equal(history.total, 0);
+});
+
+test('runs before initialisation are refused', async () => {
+  const { service } = await setup();
+  await assert.rejects(
+    () => service.runEval({ hypothesis: 'Nothing initialised yet at all' }, { agent: AGENT }),
+    (error) => error.code === 'NOT_INITIALIZED',
+  );
+});
+
+test('the protection guard denies baseline writes and allows source edits', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await service.projectState(AGENT);
+
+  const denied = service.protectionDenial(AGENT, 'write', { path: 'scripts/milestone/eval.mjs' });
+  assert.ok(denied, 'expected the pipeline script to be protected');
+  assert.match(denied.reason, /protected baseline file/);
+
+  assert.equal(service.protectionDenial(AGENT, 'write', { path: 'src/main.c' }), undefined);
+  assert.equal(service.protectionDenial(AGENT, 'read', { file_path: '.dsh/milestone/records.jsonl' }), undefined);
+  assert.equal(service.protectionDenial(AGENT, 'glob', { path: '.dsh/milestone/runs' }), undefined);
+  assert.equal(service.protectionDenial(undefined, 'cordis_inspect_list', {}), undefined);
+  // The preset protects `tests/**`, so a test file is a baseline file too.
+  assert.ok(service.protectionDenial(AGENT, 'write', { file_path: 'tests/unit.test.js' }));
+  assert.ok(service.protectionDenial(AGENT, 'edit', { file_path: '.dsh/milestone/schema.json' }));
+  assert.ok(service.protectionDenial(AGENT, 'write', { path: path.join(repo.root, 'scripts/milestone/eval.mjs') }));
+});
+
+test('sandboxed runs use a self-contained clone with local Git metadata', async () => {
+  const repo = await makeRepo();
+  const exec = makeExec();
+  exec.sandboxAvailable = true;
+  const service = new MilestoneService({
+    fs,
+    exec,
+    config: { milestoneDir: '.dsh/milestone' },
+    logger: silentLogger,
+    resolveWorkingDirectory: async () => repo.root,
+  });
+  await initWithTemplate(repo, service);
+
+  const result = await service.runEval(
+    { hypothesis: 'Verify that a sandboxed snapshot can run Git commands' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(result.record.trust_level, 'VERIFIED');
+  assert.equal(result.record.isolation, 'clone');
+  assert.equal(result.record.values.test_pass_rate, 1);
+  await assert.rejects(() => fs.stat(path.join('/tmp', `milestone-${result.run_id}`)), /ENOENT/);
+});
+
+test('the panel snapshot exposes history and the frontier without writes', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  const run = await service.runEval(
+    { hypothesis: 'Snapshot must include this measurement' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+
+  const snapshot = await service.panelSnapshot({ agent: AGENT });
+  assert.equal(snapshot.initialized, true);
+  assert.equal(snapshot.project, 'Software engineering metrics');
+  assert.equal(snapshot.records.length, 1);
+  assert.equal(snapshot.records[0].record_id, run.record.record_id);
+  assert.deepEqual(snapshot.frontier, [run.record.record_id]);
+  assert.ok(snapshot.objectives.length >= 1);
+});
+
+test('unknown presets list what is available', async () => {
+  const { service } = await setup();
+  await assert.rejects(
+    () => service.initProject({ preset: 'nope' }, { agent: AGENT }),
+    (error) => error.code === 'UNKNOWN_PRESET' && Array.isArray(error.details.available),
+  );
+});

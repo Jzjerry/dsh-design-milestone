@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Milestone 版本指标",
+    "description": "把版本指标锚定到 Git 提交：托管评测、确定性提取、可信分级，并通过智能体工具查询帕累托前沿。",
+    "detail": "docs/DETAIL.md"
+  }
+}

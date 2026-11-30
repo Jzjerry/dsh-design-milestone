@@ -1,0 +1,64 @@
+# 实施状态
+
+> 对应计划：[implementation-plan.md](./implementation-plan.md)  
+> 当前阶段：Host 评测闭环已验证；右栏摘要面板已接入，浏览器端到端渲染待验收  
+> 最近验证：`node --test 'tests/*.test.js'` 30/30 通过；当前 DSH Host 的受保护快照返回演示项目数据。
+
+## 1. 已完成
+
+| 模块 | 文件 | 说明 |
+| --- | --- | --- |
+| 工程与清单 | `package.json`、`cordis.patch.yml` | 零运行时依赖的 ESM Bundle；`install_bundle` 已安装到 `web` Profile |
+| 共享错误码 | `src/shared/errors.js` | 稳定 `code`，供工具与后续面板共用 |
+| Pareto | `src/shared/pareto.js` | 纯函数，混合方向、缺失值剔除、确定性排序 |
+| 公式引擎 | `src/host/formula.js` | 手写分词器 + Pratt 解析器，白名单函数，无 `eval`/属性访问 |
+| 提取器 | `src/host/extract.js` | Regex / JSONPath 子集 / CSV，严格数值强转与来源定位 |
+| Schema | `src/host/schema.js` | 预设加载、完整校验、配方哈希、指标目录 |
+| Journal | `src/host/journal.js` | append-only、事件信封、损坏尾行隔离、索引重建 |
+| Git | `src/host/git.js` | 注入式 `exec`，提交、worktree、独立沙箱克隆、notes、分支 worktree |
+| 执行服务 | `src/host/service.js` | 固定 Commit、隔离快照、提取/公式/约束、可信等级、记录入库、历史/Pareto/分叉 |
+| 文件保护 | `src/host/protection.js` | 只拦截明确的写入工具，`.dsh/milestone/**` 恒保护；读取与搜索放行 |
+| 工具 | `src/host/tools.js` | 四个工具：init / run_eval / annotate / query_and_branch |
+| 插件入口 | `src/host/index.js` | 工具注册、写保护 guard、提示词、subprocess+sandbox 适配 |
+| 预设 | `presets/*.json` | `code_stats`（含模板脚本）、`gpu_kernel`、`ic_vivado` |
+| 元数据 | `locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md` | 双语标题/描述、详情文档、原始图标 |
+| 测试 | `tests/*.test.js` | 30 个用例，覆盖核心逻辑与真实临时仓库集成，包含面板注册键及快照路由的回归测试 |
+| 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot?sessionId=` 走 DSH Connection，仅 Host 所有者可查询活动会话；已撤下旧公开路由 |
+| 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；已确认当前页面加载新注册键 |
+
+## 2. 与计划的关键偏离
+
+1. **TypeScript → 零依赖 ESM JavaScript**：目标机器没有 `tsc`，且安装 Profile 不应依赖 registry 可用。类型以 JSDoc 表达；换来的是 `install_bundle` 无需构建步骤。
+2. **不注册 `Config`**：避免依赖 `@deepseek-ai/schemastery` 的解析路径。配置项由 patch 的 `config` 提供并在入口合并默认值；代价是缺少 schema 校验。
+3. **同步与异步统一走同一状态机**：`async_worktree` 只是不等待；未接入 `ctx.jobs`，后台任务在进程内登记，重启后由 Journal `interrupted` 收敛（尚未实现收敛逻辑）。
+4. **`git notes` 已具备读写方法但未接入工具/流程**：Notes envelope 与导入校验留待第二阶段。
+5. **Token 统计未接入**：记录中 `telemetry.token_source = "unavailable"`，未读 Session usage。
+6. **面板先交付只读摘要**：使用 DSH Connection 的所有者专用 Fetch 通道，不向共享访问者开放；演进图、交互式 Pareto 和导航仍待实现。
+
+## 3. 已验证
+
+- 四个工具已在真实 DSH Host 中完成“初始化 → 提交 → 托管评测 → 提取 → 入库 → 复盘 → 历史/Pareto”闭环，不只是离线调用 Service。
+- 真实 Host 的沙箱评测产出 `VERIFIED` 记录：`isolation=clone`、`sandbox_enforcement=full`，并确认历史与 Pareto 查询返回同一记录。
+- 受保护脚本改动并提交后，后续记录降级为 `TAINTED` 且被 Pareto 排除。
+- 存在未提交改动时同样降级为 `TAINTED`。
+- 评测进程非零退出时不产生记录，只留下失败的 `run.finished`。
+- 写保护 guard 拒绝 `scripts/milestone/eval.mjs`、`tests/**`、`.dsh/milestone/**`。
+- 公式引擎拒绝 `constructor.constructor(...)`、`process.exit`、`__proto__` 等内容。
+
+## 4. 已修复的集成问题与剩余风险
+
+- **Guard 放行契约**：DSH 的 `ctx.tools.guard()` 放行必须返回 `undefined`，不能返回 `null`；已修复并添加 `apply()` 注册路径回归测试。
+- **读取不能被当作写入**：Guard 现在只检查明确的写入工具，`read`/`glob`/`grep` 可以读取证据和基线文件。
+- **Worktree 与沙箱的 Git common dir 冲突**：有沙箱时改用完整独立克隆，使 `.git` 元数据位于沙箱内；无沙箱时仍使用 detached worktree。
+- 插件已通过 `set_bundle` 在线启用，Host 代码修改可通过禁用/启用在线重载；首次安装仍需要重启一次。
+- 沙箱不可用时 `sandbox_enforcement` 记录为 `none`，UI 与文档必须显示这一差异。
+- **面板集成修复**：在线重新启用 Bundle 后，旧路由返回 `404`，新路由对匿名请求返回 `401`；已认证浏览器能从活动的演示会话取得快照。实时 Slot 检查确认新的 tab 注册键。尚未验收在当前页面点开右栏后直接看到记录。
+- **自建仓库 LOC 自测**：在临时仓库中以 `code_stats` 预设跑通 baseline → 改动 → 评测：`total_loc` 77 → 83（新增 `src/extra.js`），改动受保护测试文件时记录为 `TAINTED`，恢复基线内容后回到 `VERIFIED`；同一 Session 的面板快照返回该项目与 3 条记录，未知 Session 返回 `SESSION_UNAVAILABLE`。
+- Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
+
+## 5. 下一步建议顺序
+
+1. 在标准会话视图从右栏的新建标签入口打开 Milestone，确认正文能渲染真实记录；本轮无需重启。
+2. 接入 `ctx.jobs`，补齐重启后的 `interrupted` 收敛。
+3. Notes 导入导出与冲突隔离。
+4. Session usage 投影，按已确认的 Session 树口径归集 Token（包含子 Agent Session）。

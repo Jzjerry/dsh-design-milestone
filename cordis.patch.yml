@@ -1,0 +1,8 @@
+- insert:
+    - id: milestone
+      name: '@local/dsh-milestone'
+      config:
+        milestoneDir: .dsh/milestone
+        maxOutputBytes: 262144
+        maxArtifactBytes: 2097152
+        protectFiles: true

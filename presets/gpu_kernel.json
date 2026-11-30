@@ -1,0 +1,126 @@
+{
+  "preset": "gpu_kernel",
+  "title": "GPU kernel tuning",
+  "description": "Latency, occupancy proxy and numeric accuracy for a CUDA or Triton kernel benchmark, guarded by a hard precision constraint.",
+  "eval_pipeline": {
+    "executable": "python3",
+    "args": ["bench/milestone_eval.py", "--json", ".dsh/milestone/eval-out/gpu.json"],
+    "cwd": ".",
+    "timeout_sec": 900,
+    "use_worktree": true,
+    "protected_files": ["bench/**", "tests/golden/**"],
+    "clean": [".dsh/milestone/eval-out"]
+  },
+  "raw_metrics": {
+    "latency_us": {
+      "label": "Mean latency",
+      "unit": "us",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.latency_us",
+        "dtype": "float"
+      }
+    },
+    "p99_us": {
+      "label": "p99 latency",
+      "unit": "us",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.p99_us",
+        "dtype": "float"
+      }
+    },
+    "reg_per_thread": {
+      "label": "Registers per thread",
+      "unit": "regs",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.reg_per_thread",
+        "dtype": "int"
+      }
+    },
+    "smem_kb": {
+      "label": "Shared memory",
+      "unit": "KiB",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.smem_kb",
+        "dtype": "float"
+      }
+    },
+    "max_abs_error": {
+      "label": "Max absolute error",
+      "unit": "abs",
+      "goal": "minimize",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.max_abs_error",
+        "dtype": "float"
+      }
+    },
+    "m": {
+      "label": "Problem M",
+      "unit": "dim",
+      "goal": "none",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.problem.m",
+        "dtype": "int"
+      }
+    },
+    "n": {
+      "label": "Problem N",
+      "unit": "dim",
+      "goal": "none",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.problem.n",
+        "dtype": "int"
+      }
+    },
+    "k": {
+      "label": "Problem K",
+      "unit": "dim",
+      "goal": "none",
+      "extractor": {
+        "source_file": ".dsh/milestone/eval-out/gpu.json",
+        "type": "jsonpath",
+        "path": "$.problem.k",
+        "dtype": "int"
+      }
+    }
+  },
+  "derived_metrics": {
+    "tflops": {
+      "label": "Throughput",
+      "unit": "TFLOPS",
+      "goal": "maximize",
+      "expr": "2 * m * n * k / (latency_us * 1000000)"
+    },
+    "registers_per_sm": {
+      "label": "Register pressure proxy",
+      "unit": "regs",
+      "goal": "minimize",
+      "expr": "reg_per_thread * 8"
+    }
+  },
+  "constraints": [
+    {
+      "id": "precision",
+      "expr": "max_abs_error <= 0.001",
+      "severity": "hard",
+      "description": "Kernel output must stay within 1e-3 of the FP32 golden result"
+    }
+  ]
+}

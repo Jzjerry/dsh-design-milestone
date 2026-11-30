@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Milestone",
+    "description": "Anchors version metrics to Git commits with hosted evaluation, deterministic extraction, trust tiers and Pareto queries through agent tools.",
+    "detail": "docs/DETAIL.md"
+  }
+}
