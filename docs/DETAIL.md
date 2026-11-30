@@ -43,6 +43,12 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
 4. When progress stalls, query the Pareto frontier and branch from the best
    record.
 
+## Reading the side panel
+
+Open **Milestone → Appearance** to choose a reading style. **Brief** emphasizes the selected metric, **Signal desk** adds a crosshair and the difference from a comparable verified evaluation when available, and **Field notes** puts the hypothesis first. Selecting a point opens its summary; **View full record** locates its evaluation in the folded commit archive. Use **Show in chart** to return.
+
+Motion is saved separately from style. Choose **Off** for instant navigation, **Light** for selection feedback, or **Vivid** for animated navigation and record reveals. **System default** uses vivid motion unless the system requests reduced motion. Reduced motion takes precedence over all settings.
+
 ## Limitations
 
 - Isolation is a detached worktree, or an independent full clone when the Host
@@ -51,7 +57,7 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
   service the pipeline argv is confined and the run records the enforcement;
   otherwise the record says `enforcement: none` and the evidence is weaker.
   Path guards protect tool writes, not arbitrary shell commands.
-- Git Notes synchronisation, the side panel, token accounting and the GPU/Vivado
+- The GPU/Vivado
   sample projects are not implemented yet.
 - A run that is interrupted by a Host restart stays `running` in the log until a
   later reconciliation marks it.

@@ -1,6 +1,6 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
 import { COMMIT_KEY, TIME_KEY, axisOptions, buildScatter, buildSeries, formatTick, groupBySession, pickScatterAxes } from './src/shared/chart-math.js';
-import { observeChartTheme, scatterLinks } from './src/shared/chart-presentation.js';
+import { comparableDelta, cueDuration, observeChartTheme, scatterLinks } from './src/shared/chart-presentation.js';
 import { createWorkspace } from './src/shared/workspace.js';
 import { hasMessage, translate } from './src/shared/i18n.js';
 
@@ -249,7 +249,18 @@ window.__ModuleLoader__.load({
     }
 
 
-    function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin }) {
+    const plotStyles = `
+      .ms-plot .ms-plot-head {display:grid;gap:4px;padding:8px 2px;min-width:0;overflow-wrap:anywhere}
+      .ms-plot .ms-plot-kicker,.ms-plot .ms-plot-margin small {font:600 10px/1.4 ui-monospace,monospace;letter-spacing:.08em;color:var(--dsw-alias-label-secondary)}
+      .ms-plot .ms-plot-kicker code {display:inline-block;border:1px solid var(--dsw-alias-border-l2);border-radius:3px;padding:1px 4px;letter-spacing:0;color:var(--dsw-alias-label-primary)}
+      .ms-plot .ms-plot-meter {display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.ms-plot .ms-plot-meter b {font-size:22px;line-height:1.05;font-variant-numeric:tabular-nums}.ms-plot .ms-plot-meter span{font-size:11px}
+      .ms-plot[data-plot-skin=lab] .ms-plot-head {font-family:ui-monospace,monospace;border-inline-start:3px solid var(--dsw-alias-brand-primary);padding:8px;background:var(--dsw-alias-bg-layer-2)}
+      .ms-plot .ms-plot-delta {border-top:1px dashed var(--dsw-alias-border-l2);padding-top:4px;font-size:11px}
+      .ms-plot[data-plot-skin=paper] .ms-plot-meter b,.ms-plot .ms-plot-margin {font-family:ui-serif,Georgia,serif}
+      .ms-plot .ms-plot-margin {margin:4px 0 0;padding:4px 9px;border-inline-start:2px solid var(--dsw-alias-state-warn-primary);font-size:14px;line-height:1.5}.ms-plot .ms-plot-margin div {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+      .ms-plot .ms-plot-beacon {position:absolute;width:14px;height:14px;border-radius:50%;border:2px solid var(--dsw-alias-label-primary);opacity:0;pointer-events:none}
+    `;
+    function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0 }) {
       const options = axisOptions(data);
       const xOptions = options.x;
       const yOptions = options.y;
@@ -302,6 +313,10 @@ window.__ModuleLoader__.load({
         points.map(({ x, y, record }) => [x, y, record.record_id, record.commit, record.session_id, record.branch, record.trust_level]),
       ]);
       const chartRef = React.useRef(null);
+      const pointRef = React.useRef(null);
+      const markRef = React.useRef(null);
+      const hashRef = React.useRef(null);
+      const previousCue = React.useRef(cue);
 
       const axisTitle = (meta) => {
         if (!meta) return '';
@@ -356,10 +371,11 @@ window.__ModuleLoader__.load({
             maxTicksLimit: 6,
             callback: (value) => (meta?.source === 'time' ? clock(value) : formatTick(Number(value))),
           },
-          grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
+          grid: { color: gridColor, lineWidth: skin === 'lab' ? 1.4 : skin === 'paper' ? 0.45 : 0.8, tickColor: 'transparent' },
           border: { color: gridColor },
         });
 
+        pointRef.current = null;
         const chart = new ChartJS(canvas.getContext('2d'), {
           type: isScatter ? 'scatter' : 'line',
           data: { datasets },
@@ -401,14 +417,26 @@ window.__ModuleLoader__.load({
                       maxRotation: 0,
                       autoSkip: true,
                     },
-                    grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
+                    grid: { color: gridColor, lineWidth: skin === 'lab' ? 1.4 : skin === 'paper' ? 0.45 : 0.8, tickColor: 'transparent' },
                     border: { color: gridColor },
                   }
                 : linearAxis(xMeta, isScatter ? { grace: '10%' } : {}),
               y: linearAxis(yMeta, { grace: '8%' }),
             },
           },
-          plugins: [trajectoryPlugin],
+          plugins: [trajectoryPlugin, {
+            id: 'milestoneReticle',
+            afterDatasetsDraw(instance) {
+              const hit = pointRef.current;
+              const p = hit && instance.getDatasetMeta(hit.ds).data[hit.index];
+              if (!p || p.skip || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+              if (markRef.current) { markRef.current.style.left = `${p.x}px`; markRef.current.style.top = `${p.y}px`; }
+              if (skin !== 'lab') return;
+              const {ctx, chartArea:{left,right,top,bottom}} = instance;
+              ctx.save(); ctx.strokeStyle = labelColor; ctx.globalAlpha = .8; ctx.setLineDash([4,3]);
+              ctx.beginPath(); ctx.moveTo(left,p.y); ctx.lineTo(right,p.y); ctx.moveTo(p.x,top); ctx.lineTo(p.x,bottom); ctx.stroke(); ctx.restore();
+            },
+          }],
         });
         chartRef.current = chart;
         return () => { chart.destroy(); chartRef.current = null; };
@@ -420,21 +448,54 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const chart = chartRef.current;
         if (!chart) return;
-        for (const dataset of chart.data.datasets) {
+        pointRef.current = null;
+        for (const [ds, dataset] of chart.data.datasets.entries()) {
+          const index = dataset.data.findIndex(({record}) => record.record_id === selectedId);
+          if (index >= 0) pointRef.current = {ds, index};
           dataset.pointRadius = dataset.data.map(({ record }) => record.record_id === selectedId ? 7 : (isScatter ? 3.6 : 3));
           dataset.pointStyle = dataset.data.map(({ record }) => record.record_id === selectedId ? 'rectRot' : 'circle');
         }
         chart.update('none');
       }, [signature, selectedId]);
 
-      const summaryRef = React.useRef(null);
+      const stopCue = React.useRef(null);
+      React.useLayoutEffect(() => () => stopCue.current?.(), [motion, cue, selectedId, signature]);
       React.useEffect(() => {
-        if (!selectedId || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-        const cue = summaryRef.current?.animate?.([{ opacity: 0.65 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
-        return () => cue?.cancel();
-      }, [selectedId]);
-      const summary = selected && h('section', { ref: summaryRef, 'aria-label': t('chart.selection'), style: { ...styles.row, display: 'grid', gridTemplateColumns: '1fr', gap: 5 } },
-        h('strong', null, `${t('chart.selection')} · ${String(selected.commit || '—').slice(0, 12)}`),
+        const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+        const duration = cueDuration(previousCue.current, cue, motion, media?.matches);
+        previousCue.current = cue;
+        if (!duration || !selectedId) return;
+        const vivid = motion === 'vivid';
+        const animations = [hashRef.current?.animate?.([
+          { outline: '2px solid currentColor', transform: vivid ? 'translateY(-3px)' : 'none' },
+          { outline: '0 solid transparent', transform: 'none' },
+        ], {duration, easing:'ease-out'})];
+        if (pointRef.current && chartRef.current) animations.push(markRef.current?.animate?.([
+          {opacity:1, transform:'translate(-50%,-50%) scale(.8)'},
+          {opacity:0, transform:`translate(-50%,-50%) scale(${vivid ? 2.8 : 1.7})`},
+        ], {duration, easing:'ease-out'}));
+        const stop = () => animations.forEach(a => a?.cancel());
+        const changed = () => { if (media.matches) stop(); };
+        stopCue.current = stop;
+        media?.addEventListener('change', changed);
+        return () => { stop(); stopCue.current = null; media?.removeEventListener('change', changed); };
+      }, [motion, cue, selectedId, signature]);
+
+      const current = selected || records.reduce((last, r) => {
+        if ((filter !== null && (r.branch || '') !== filter) || !Number.isFinite(r.values?.[activeY])) return last;
+        const stamp = v => Date.parse(v?.evaluated_at) || Date.parse(v?.committed_at) || 0;
+        return !last || stamp(r) >= stamp(last) ? r : last;
+      }, null);
+      const reading = current?.values?.[activeY];
+      const delta = skin === 'lab' && current ? comparableDelta(records, current, activeY) : null;
+      const hash = r => String(r?.commit || '—').slice(0,7);
+      const readingBar = current && h('header', {className:'ms-plot-head'},
+        h('div',{className:'ms-plot-kicker'},t(selected ? 'chart.selection' : 'chart.latest'), ' · ',h('code',{ref:hashRef},hash(current))),
+        h('div',{className:'ms-plot-meter'},h('b',null,formatValue(reading)),h('span',null,axisTitle(yMeta))),
+        skin === 'lab' && h('div',{className:'ms-plot-delta'},delta ? `Δ ${delta.delta > 0 ? '+' : ''}${formatValue(delta.delta)} · ${t('chart.vs')} ${hash(delta.record)} · VERIFIED` : `Δ — · ${t('chart.noReference')}`),
+        skin === 'paper' && h('blockquote',{className:'ms-plot-margin'},h('small',null,t('chart.margin')),h('div',null,current.hypothesis || t('chart.noHypothesis'))));
+      const summary = selected && h('section', { 'aria-label': t('chart.selection'), style: { ...styles.row, display: 'grid', gridTemplateColumns: '1fr', gap: 5 } },
+        h('strong', null, `${t('chart.selection')} · ${hash(selected)}`),
         selectedPoint ? h('div', null, `${axisTitle(xMeta)}: ${xMeta.source === 'time' ? new Date(selectedPoint.x).toLocaleString(t.language) : formatValue(selectedPoint.x)} · ${axisTitle(yMeta)}: ${formatValue(selectedPoint.y)}`)
           : h('div', { role: 'status' }, t('chart.missingValues')),
         h('div', null, [selected.trust_level, selected.isolation, selected.constraints_passed === false ? t('constraint.failed') : selected.constraints_passed === true ? t('chart.constraintsPassed') : null].filter(Boolean).join(' · ')),
@@ -518,10 +579,11 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: styles.chart },
+        { style: styles.chart, className:'ms-plot', 'data-plot-skin':skin },
+        h('style',null,plotStyles), readingBar,
         axisBar,
         legend,
-        points.length ? h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}`, style: styles.canvas }))
+        points.length ? h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}`, style: styles.canvas }), h('i',{ref:markRef,className:'ms-plot-beacon','aria-hidden':true}))
           : h('div', { style: styles.chartNote }, t('empty.points')),
         sessionLegend,
         h('div', { style: styles.chartNote }, notes.join(' · ')),
