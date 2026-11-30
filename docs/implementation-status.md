@@ -28,6 +28,7 @@
 | 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4；折线图与散点图可切换，X 轴默认是提交短 hash 的分类轴，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
 | 双目标散点图 | [client.src.js](../client.src.js) `trajectoryPlugin` | 默认取 schema 的两个目标，目标不变化时退回首个变化最多的指标对；按提交顺序画箭头，多分支时按分支着色并给出图例 |
 | 本地化 | [src/shared/i18n.js](../src/shared/i18n.js)、[locale/](../locale) | 面板文案、指标名与单位 zh/en 双语，未收录的指标回落到 schema 原文；跟随 Client locale 并在切换时重绘 |
+| 存储模型 | [git.js](../src/host/git.js)、[service.js](../src/host/service.js) | 本地 journal 在 `<repo>/.dsh/milestone/`（gitignore），每次评测成功再以 note 形式提交到 `refs/notes/milestone`；检出目录缺失时从最新 note 还原 |
 | 会话用量横轴 | [src/host/telemetry.js](../src/host/telemetry.js)、[service.js](../src/host/service.js) | 折线 X 轴可选对话轮数、累计 Token、Session 用时；记录时快照 `telemetry`，历史记录按提交时间从 Session 日志回填 |
 | 多 Session 视图 | [service.js](../src/host/service.js)、[client.src.js](../client.src.js) | 默认「本仓库全部」（同仓库任意 Session 都能看到历史），可按「本 Session」筛选；每条记录按自己的 `session_id` 回填，多条会话时按会话分色并支持「提交时间」横轴 |
 | Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，含 `shortCommit` 与分类轴序列，供测试直接导入 |
@@ -66,7 +67,16 @@
 - **散点图与本地化**：散点视图实测画出 4 个点并按提交顺序连出箭头（`3.8k→4.1k→(上跳)→4.2k`），折线/散点切换正常；面板文案实测在英文界面渲染为英文，中文词典由测试校验键一致与占位符替换，未在真实界面切换语言验证。
 - **会话用量横轴**：X 轴三档实测可用——对话轮数 13→18、累计 Token 40M→100M、Session 用时 100→140 分钟，6 条历史记录全部由 Session 日志回填；新记录 `0c2cea8` 自带 `token_source: "session"` 快照（19 轮、115,378,756 tokens、141.6 分钟）。回填只在 Session 仍驻留内存且记录属于该 Session 时生效。
 - **多 Session 视图**：作用域切换实测可切到「本仓库全部」（当前仓库只有本 Session 的记录，因此仍是 7 条一条线）；「提交时间」横轴实测刻度为 `11-30 19:43 → 20:50`。两条 Session 写同一仓库的隔离行为由集成测试覆盖（`session-a` 只看到自己的记录，仓库作用域看到两条并各自标注归属）。跨 Session 的多条折线与冷会话回填尚未在真实界面验证。
+- **journal 侧车存储**：真实仓库跑一次评测后 `refs/notes/milestone` 上出现 note（`git log refs/notes/milestone` 可见历史），note 内是 45 KB 的 envelope（records.jsonl + schema.json）。把 `.dsh/milestone` 整个移走后重新打开面板，本地存储被从 note 还原且与备份逐字节一致。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
+
+## 4.1 存储与共享
+
+- 本地工作副本：`<repo>/.dsh/milestone/`（`records.jsonl`、`schema.json`、`runs/`），不入 Git，append-only、崩溃安全。
+- 共享副本：每次评测成功后把 journal + schema 作为 note 挂在被评测的 commit 上，历史在 `refs/notes/milestone` 里。
+- 换机器/新克隆：本地面板或工具首次打开时若没有 `records.jsonl`，会挑最新 note 还原，再照常追加。
+- 手动共享：`git push origin refs/notes/milestone`，拉取用 `git fetch origin refs/notes/milestone:refs/notes/milestone`（默认 clone/fetch 不带非分支 ref）。
+- 关闭：配置 `publish: false`。写失败只记警告，不影响评测本身。
 
 ## 5. 下一步建议顺序
 
