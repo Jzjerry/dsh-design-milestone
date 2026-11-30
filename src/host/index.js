@@ -34,6 +34,7 @@ export function apply(ctx, config = {}) {
   const workingDirectory = ctx.get('workingDirectory');
   const systemPrompt = ctx.get('systemPrompt');
   const sessions = ctx.get('sessions');
+  const sessionQuery = ctx.get('sessionQuery');
 
   /** Plain event list for one Session, or null when it is not in memory. */
   const eventsOf = (sessionId) => {
@@ -59,6 +60,15 @@ export function apply(ctx, config = {}) {
     sessionTimeline: (sessionId) => {
       const plain = eventsOf(sessionId);
       return plain ? sessionSamples(plain) : null;
+    },
+    // Another Session of the same repository may only exist on disk; read its
+    // log through the query service instead of reviving it as a live Agent.
+    sessionEvents: async (sessionId) => {
+      const live = eventsOf(sessionId);
+      if (live) return live;
+      if (!sessionQuery?.readSession) return null;
+      const snapshot = await sessionQuery.readSession(sessionId);
+      return { createdAt: snapshot?.session?.createdAt, events: snapshot?.events ?? [] };
     },
     resolveWorkingDirectory: async (agent) => {
       if (workingDirectory?.ensure) return workingDirectory.ensure(agent);

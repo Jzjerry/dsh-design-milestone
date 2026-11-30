@@ -13,6 +13,9 @@ export const COMMIT_KEY = '__commit__';
  * panel's session-log backfill) instead of a measured metric, and they are
  * offered on X only: they answer "how much work did each record cost".
  */
+/** Pseudo axis: the record's commit timestamp, for cross-session comparison. */
+export const TIME_KEY = '__time__';
+
 export const TELEMETRY_AXES = [
   { key: '__turns__', labelKey: 'axis.turns', source: 'telemetry', field: 'turns', unit: '' },
   { key: '__tokens__', labelKey: 'axis.tokens', source: 'telemetry', field: 'tokens', unit: '' },
@@ -44,7 +47,12 @@ export function axisOptions(data) {
     source: 'value',
   }));
   return {
-    x: [{ key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' }, ...TELEMETRY_AXES, ...metrics],
+    x: [
+      { key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' },
+      { key: TIME_KEY, labelKey: 'axis.time', source: 'time', unit: '' },
+      ...TELEMETRY_AXES,
+      ...metrics,
+    ],
     y: metrics,
   };
 }
@@ -63,6 +71,10 @@ function numeric(value) {
  */
 export function axisValue(record, axis) {
   if (!axis) return null;
+  if (axis.source === 'time') {
+    const at = Date.parse(record?.committed_at ?? '');
+    return Number.isFinite(at) ? at : null;
+  }
   if (axis.source === 'telemetry') {
     const raw = numeric(record?.telemetry?.[axis.field]);
     if (raw === null) return null;
@@ -106,6 +118,22 @@ export function buildSeries(records, xAxis, yAxis) {
  * @param {string} xKey
  * @param {string} yKey
  */
+/**
+ * Split points by originating Session so a repository with several Sessions
+ * draws one line per Session instead of one tangled polyline.
+ *
+ * @param {readonly any[]} points
+ */
+export function groupBySession(points) {
+  const groups = new Map();
+  for (const point of points) {
+    const id = point.record?.session_id || '';
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(point);
+  }
+  return [...groups.entries()].map(([sessionId, groupPoints]) => ({ sessionId, points: groupPoints }));
+}
+
 export function buildScatter(records, xAxis, yAxis) {
   const points = [];
   (records || []).forEach((record) => {

@@ -6,6 +6,7 @@ import { registerPanelRoute } from '../src/host/panel.js';
 import {
   COMMIT_KEY,
   TELEMETRY_AXES,
+  TIME_KEY,
   axisOptions,
   axisValue,
   buildScatter,
@@ -13,6 +14,7 @@ import {
   formatTick,
   niceScale,
   pickScatterAxes,
+  groupBySession,
 } from '../src/shared/chart-math.js';
 import { foldEvents, sampleAt, sessionSamples, summarizeSession } from '../src/host/telemetry.js';
 import { MESSAGES, hasMessage, normalizeLocale, translate } from '../src/shared/i18n.js';
@@ -80,7 +82,12 @@ test('panel uses the authenticated Connection, and only resolves existing Agents
 
 test('chart offers the commit axis on X only and every metric on both real axes', () => {
   const options = axisOptions({ metrics: [{ name: 'total_loc', label: 'Total lines', unit: 'lines' }] });
-  assert.deepEqual(options.x.map(option => option.key), [COMMIT_KEY, ...TELEMETRY_AXES.map(axis => axis.key), 'total_loc']);
+  assert.deepEqual(options.x.map(option => option.key), [
+    COMMIT_KEY,
+    TIME_KEY,
+    ...TELEMETRY_AXES.map(axis => axis.key),
+    'total_loc',
+  ]);
   assert.deepEqual(options.y.map(option => option.key), ['total_loc']);
   assert.equal(options.x[0].labelKey, 'chart.axis.commit');
 });
@@ -231,4 +238,17 @@ test('telemetry axes read the record snapshot and skip records without one', () 
   );
   assert.deepEqual(points.map(point => [point.x, point.y]), [[2, 10], [5, 14]]);
   assert.equal(axisValue({ telemetry: { tokens: 9000 } }, tokensAxis), 9000);
+});
+
+test('records group by session, keeping commit order inside each group', () => {
+  const points = [
+    { x: 1, y: 1, record: { session_id: 's1', commit: 'a' } },
+    { x: 2, y: 2, record: { session_id: 's2', commit: 'b' } },
+    { x: 3, y: 3, record: { session_id: 's1', commit: 'c' } },
+  ];
+  const groups = groupBySession(points);
+  assert.deepEqual(groups.map(group => [group.sessionId, group.points.map(point => point.x)]), [
+    ['s1', [1, 3]],
+    ['s2', [2]],
+  ]);
 });

@@ -15,7 +15,7 @@ import { Git } from './git.js';
 import { Journal } from './journal.js';
 import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection.js';
 import { buildSchema, loadPreset, metricCatalog, schemaHash, validateSchema } from './schema.js';
-import { sampleAt } from './telemetry.js';
+import { sampleAt, sessionSamples } from './telemetry.js';
 
 const PLUGIN_VERSION = '0.1.0';
 const JOURNAL_DIR = '.dsh/milestone';
@@ -31,9 +31,10 @@ export class MilestoneService {
    *   resolveWorkingDirectory: (agent: unknown) => Promise<string>,
    *   telemetry?: (input: { sessionId?: string }) => Promise<Record<string, unknown> | null>,
    *   sessionTimeline?: (sessionId?: string) => readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null,
+   *   sessionEvents?: (sessionId: string) => Promise<{ createdAt: number, events: readonly any[] } | null>,
    * }} options
    */
-  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry, sessionTimeline }) {
+  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry, sessionTimeline, sessionEvents }) {
     this.fs = fs;
     this.exec = exec;
     this.sandboxAvailable = exec.sandboxAvailable === true;
@@ -42,6 +43,7 @@ export class MilestoneService {
     this.resolveWorkingDirectory = resolveWorkingDirectory;
     this.telemetry = telemetry;
     this.sessionTimeline = sessionTimeline;
+    this.sessionEvents = sessionEvents;
     /** @type {Map<string, { promise: Promise<unknown>, startedAt: string }>} */
     this.activeRuns = new Map();
     /** @type {Map<string, import('./protection.js').ProtectedMatcher>} */
@@ -562,20 +564,36 @@ export class MilestoneService {
    *
    * @param {{ agent: unknown }} input
    */
-  async panelSnapshot({ agent }) {
+  async panelSnapshot({ agent, scope = 'session' }) {
     const { git, index, schema } = await this.projectState(agent);
     if (!schema) {
-      return { ok: true, initialized: false, repo: git.root, records: [], frontier: [] };
+      return { ok: true, initialized: false, repo: git.root, records: [], frontier: [], sessions: [] };
     }
     const notes = index.annotations;
-    const timeline = this.timelineFor(agent);
-    const records = [...index.records.values()]
-      .sort((a, b) => String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)))
-      .slice(-60)
-      .map((record) => {
-        const summary = summarizeRecord(record, notes.get(record.record_id) ?? []);
-        return this.withSessionTelemetry(summary, timeline);
-      });
+    const currentSessionId = agent?.id ?? null;
+    const timelines = new Map();
+    const records = [];
+    for (const record of [...index.records.values()].sort((a, b) =>
+      String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)),
+    )) {
+      const summary = summarizeRecord(record, notes.get(record.record_id) ?? []);
+      records.push(summary);
+    }
+    const inScope = scope === 'repo' ? records : records.filter((record) => record.session_id === currentSessionId);
+    const bounded = inScope.slice(-60);
+    const backfilled = [];
+    for (const record of bounded) {
+      const sessionId = record.session_id;
+      if (!sessionId) {
+        backfilled.push(record);
+        continue;
+      }
+      if (!timelines.has(sessionId)) {
+        timelines.set(sessionId, await this.timelineForSession(sessionId, currentSessionId));
+      }
+      backfilled.push(this.withSessionTelemetry(record, timelines.get(sessionId)));
+    }
+    const sessions = this.describeSessions(backfilled);
     const pareto = await this.queryPareto({}, { agent });
     return {
       ok: true,
@@ -587,7 +605,9 @@ export class MilestoneService {
       head: await this.headOrNull(git),
       metrics: Object.values(metricCatalog(schema)),
       protected_files: schema.eval_pipeline.protected_files,
-      records,
+      records: backfilled,
+      scope,
+      sessions,
       frontier: pareto.frontier.map((record) => record.record_id),
       objectives: pareto.objectives,
       excluded: pareto.excluded.slice(0, 20),
@@ -598,17 +618,46 @@ export class MilestoneService {
   }
 
   /**
-   * Cumulative session samples, or null when this Session cannot supply them.
+   * Cumulative samples for one Session: the live log when this process still
+   * holds it, otherwise the persisted log read through `sessionEvents`.
    *
-   * @param {unknown} agent
+   * @param {string} sessionId
+   * @param {string | null} currentSessionId
    */
-  timelineFor(agent) {
-    if (!this.sessionTimeline) return null;
+  async timelineForSession(sessionId, currentSessionId) {
+    if (sessionId === currentSessionId && this.sessionTimeline) {
+      try {
+        const live = this.sessionTimeline(sessionId);
+        if (live) return live;
+      } catch {
+        // fall through to the persisted read
+      }
+    }
+    if (!this.sessionEvents) return null;
     try {
-      return this.sessionTimeline(agent?.id);
+      const plain = await this.sessionEvents(sessionId);
+      return plain ? sessionSamples(plain) : null;
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Per-Session summary for the panel legend: one entry per originating Session.
+   *
+   * @param {readonly any[]} records
+   */
+  describeSessions(records) {
+    const seen = new Map();
+    for (const record of records) {
+      const id = record.session_id;
+      if (!id) continue;
+      const entry = seen.get(id) ?? { id, short: String(id).slice(-8), records: 0, telemetry: false };
+      entry.records += 1;
+      if (Number.isFinite(record.telemetry?.turns)) entry.telemetry = true;
+      seen.set(id, entry);
+    }
+    return [...seen.values()];
   }
 
   /**
@@ -1021,6 +1070,7 @@ export function summarizeRecord(record, notes = [], metrics) {
     : all;
   return {
     record_id: finalized.record_id,
+    session_id: finalized.run?.trigger?.session_id ?? null,
     commit: finalized.commit.short,
     commit_id: finalized.commit.id,
     branch: finalized.commit.branch,

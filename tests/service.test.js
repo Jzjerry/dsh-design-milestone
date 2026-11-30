@@ -202,3 +202,35 @@ test('unknown presets list what is available', async () => {
     (error) => error.code === 'UNKNOWN_PRESET' && Array.isArray(error.details.available),
   );
 });
+
+test('the panel scopes records to the calling Session unless asked for the repository', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await service.runEval({ hypothesis: 'scope check' }, { agent: AGENT, sessionId: AGENT.id });
+
+  const own = await service.panelSnapshot({ agent: AGENT });
+  assert.equal(own.scope, 'session');
+  assert.equal(own.records.length, 1);
+  assert.equal(own.records[0].session_id, AGENT.id);
+
+  const all = await service.panelSnapshot({ agent: AGENT, scope: 'repo' });
+  assert.equal(all.scope, 'repo');
+  assert.equal(all.records.length, 1);
+  assert.deepEqual(all.sessions.map(session => session.id), [AGENT.id]);
+});
+
+test('records written by another Session stay visible in the repository scope', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await service.runEval({ hypothesis: 'from the current session' }, { agent: AGENT, sessionId: AGENT.id });
+
+  const other = { id: 'session-other', ctx: AGENT.ctx };
+  await service.runEval({ hypothesis: 'from a second session' }, { agent: other, sessionId: other.id });
+
+  const own = await service.panelSnapshot({ agent: AGENT });
+  assert.deepEqual(own.records.map(record => record.session_id), [AGENT.id]);
+
+  const all = await service.panelSnapshot({ agent: AGENT, scope: 'repo' });
+  assert.deepEqual(all.records.map(record => record.session_id), [AGENT.id, other.id]);
+  assert.deepEqual(all.sessions.map(session => session.records), [1, 1]);
+});
