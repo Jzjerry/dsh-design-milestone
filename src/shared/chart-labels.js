@@ -8,6 +8,8 @@ export const chartLabels = {
     'chart.constraintsPassed': 'Constraints passed',
     'chart.revealBranch': 'Hidden by branch filter · Show all branches',
     'chart.details': 'View full record',
+    'chart.commitMessage': 'Commit message',
+    'chart.noCommitMessage': 'Not recorded for this commit',
   },
   'zh-CN': {
     'chart.choosePoint': '选择数据点',
@@ -18,5 +20,7 @@ export const chartLabels = {
     'chart.constraintsPassed': '约束通过',
     'chart.revealBranch': '当前分支筛选已隐藏此点 · 显示全部分支',
     'chart.details': '查看完整记录',
+    'chart.commitMessage': '提交说明',
+    'chart.noCommitMessage': '该提交未记录说明',
   },
 };

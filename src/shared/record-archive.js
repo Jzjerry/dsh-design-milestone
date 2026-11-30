@@ -10,6 +10,7 @@ const copy = {
   failed: ['Failed constraints', '未通过的约束'], warnings: ['Warnings', '警告'], none: ['None', '无'],
   unknown: ['Not provided', '未提供'], isolation: ['Isolation', '隔离模式'], sandbox: ['Sandbox enforcement', '沙箱约束'],
   hypothesis: ['Hypothesis', '假设'], observation: ['Observation', '观察'], commit: ['Commit', '提交'],
+  commitMessage: ['Commit message', '提交说明'],
   branch: ['Branch', '分支'], date: ['Committed at', '提交时间'], hash: ['Record hash', '记录哈希'],
   missing: ['The requested record is not in this archive.', '当前归档中没有要定位的记录。'],
   back: ['Back to previous results', '返回之前的结果'],
@@ -74,7 +75,7 @@ function indexRecords(records) {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i], k = commitKey(r);
     if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push({ r, k, text: [r.commit, r.commit_id, r.record_id, r.branch, r.trust_level, r.isolation,
+    groups.get(k).push({ r, k, text: [r.commit, r.commit_id, r.record_id, r.branch, r.trust_level, r.isolation, r.commit_message,
       r.hypothesis, r.observation, r.failed_constraints, warningsOf(r), r.values].map(show).join(' ').toLowerCase() });
   }
   return Array.from(groups.values()).flat();
@@ -182,7 +183,8 @@ export function createRecordArchive(React) {
       const notes = ['hypothesis','observation'].filter(k => r[k]).map(k => h('div',{key:k},h('strong',null,label(k)),h('p',{className:'arc-note'},r[k])));
       return h('div', { className:'arc-detail' },
         ...(skin === 'paper' ? notes : []),
-        pairs([['record_id', r.record_id], [label('commit'), r.commit_id || r.commit], [label('branch'),r.branch],
+        pairs([['record_id', r.record_id], [label('commitMessage'), r.commit_message || label('unknown')],
+          [label('commit'), r.commit_id || r.commit], [label('branch'),r.branch],
           [label('date'),r.committed_at], [label('hash'),r.record_hash], [label('trust'),r.trust_level],
           [label('isolation'),r.isolation], [label('sandbox'),r.sandbox_enforcement],
           [label('constraints'), label(constraintState([r]))]]),

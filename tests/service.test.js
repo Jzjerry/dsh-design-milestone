@@ -57,6 +57,7 @@ test('hosted run stores a VERIFIED record with real extracted values', async () 
   const record = result.record;
   assert.equal(record.trust_level, 'VERIFIED');
   assert.equal(record.isolation, 'worktree');
+  assert.equal(record.commit_message, 'add milestone eval script');
   assert.ok(record.values.total_loc > 0);
   assert.ok(record.values.code_files >= 1);
   assert.equal(record.values.test_pass_rate, 1);
@@ -191,6 +192,7 @@ test('the panel snapshot exposes history and the frontier without writes', async
   assert.equal(snapshot.project, 'Software engineering metrics');
   assert.equal(snapshot.records.length, 1);
   assert.equal(snapshot.records[0].record_id, run.record.record_id);
+  assert.equal(snapshot.records[0].commit_message, 'add milestone eval script');
   assert.deepEqual(snapshot.frontier, [run.record.record_id]);
   assert.ok(snapshot.objectives.length >= 1);
 });

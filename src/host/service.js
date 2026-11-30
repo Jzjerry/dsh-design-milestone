@@ -494,6 +494,7 @@ export class MilestoneService {
           parents: commit.parents,
           branch: await git.currentBranch(),
           committed_at: commit.committedAt,
+          message: commit.subject || null,
         },
         run: {
           run_id: runId,
@@ -1138,6 +1139,7 @@ export function summarizeRecord(record, notes = [], metrics) {
     session_id: finalized.run?.trigger?.session_id ?? null,
     commit: finalized.commit.short,
     commit_id: finalized.commit.id,
+    commit_message: finalized.commit.message ?? null,
     branch: finalized.commit.branch,
     committed_at: finalized.commit.committed_at,
     evaluated_at: finalized.run.finished_at ?? null,

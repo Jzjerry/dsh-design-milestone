@@ -173,6 +173,15 @@ window.__ModuleLoader__.load({
         color: 'inherit',
       },
       chartNote: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 10, lineHeight: 1.5 },
+      commitMessage: {
+        display: '-webkit-box',
+        WebkitLineClamp: 2,
+        WebkitBoxOrient: 'vertical',
+        overflow: 'hidden',
+        overflowWrap: 'anywhere',
+        lineHeight: 1.5,
+      },
+      commitMessageLabel: { color: 'var(--dsw-alias-label-secondary, inherit)', fontWeight: 600 },
       toggleRow: { display: 'flex', gap: 4, alignItems: 'center' },
       toggle: (isActive) => ({
         fontSize: 10,
@@ -473,6 +482,8 @@ window.__ModuleLoader__.load({
         skin === 'paper' && h('blockquote',{className:'ms-plot-margin'},h('small',null,t('chart.margin')),h('div',null,current.hypothesis || t('chart.noHypothesis'))));
       const summary = selected && h('section', { 'aria-label': t('chart.selection'), style: { ...styles.row, display: 'grid', gridTemplateColumns: '1fr', gap: 5 } },
         h('strong', null, `${t('chart.selection')} · ${hash(selected)}`),
+        selected.commit_message ? h('div', { style: styles.commitMessage }, h('span', { style: styles.commitMessageLabel }, `${t('chart.commitMessage')}: `), selected.commit_message)
+          : h('div', { style: styles.commitMessage, role: 'status' }, h('span', { style: styles.commitMessageLabel }, `${t('chart.commitMessage')}: `), t('chart.noCommitMessage')),
         selectedPoint ? h('div', null, `${axisTitle(xMeta)}: ${xMeta.source === 'time' ? new Date(selectedPoint.x).toLocaleString(t.language) : formatValue(selectedPoint.x)} · ${axisTitle(yMeta)}: ${formatValue(selectedPoint.y)}`)
           : h('div', { role: 'status' }, t('chart.missingValues')),
         h('div', null, [selected.trust_level, selected.isolation, selected.constraints_passed === false ? t('constraint.failed') : selected.constraints_passed === true ? t('chart.constraintsPassed') : null].filter(Boolean).join(' · ')),

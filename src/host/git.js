@@ -65,13 +65,14 @@ export class Git {
   }
 
   async sequenceInfo(revision = 'HEAD') {
-    const result = await this.run(['log', '-1', '--format=%H%x00%P%x00%ct%x00%D', revision]);
-    const [id, parents, epoch, refs] = result.stdout.trim().split('\u0000');
+    const result = await this.run(['log', '-1', '--format=%H%x00%P%x00%ct%x00%D%x00%s', revision]);
+    const [id, parents, epoch, refs, subject] = result.stdout.replace(/\n$/, '').split('\u0000');
     return {
       id,
       parents: parents ? parents.split(' ').filter(Boolean) : [],
       committedAt: new Date(Number(epoch) * 1000).toISOString(),
       refs: refs ?? '',
+      subject: subject ?? '',
     };
   }
 
