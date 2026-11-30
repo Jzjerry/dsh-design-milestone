@@ -48,7 +48,9 @@ function trace(ctx, pts, skin, seed = 1) {
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
       const len = Math.hypot(b.x - a.x, b.y - a.y);
-      const steps = Math.max(1, Math.round(len / 9));
+      // Zoomed-outside endpoints can be millions of pixels apart; canvas
+      // clipping alone does not bound the work spent subdividing the line.
+      const steps = Math.min(128, Math.max(1, Math.round(len / 9)));
       const nx = -(b.y - a.y) / (len || 1), ny = (b.x - a.x) / (len || 1);
       for (let s = 1; s <= steps; s++) {
         const f = s / steps;
@@ -227,7 +229,10 @@ export const overlayPlugin = {
     const { ctx, chartArea: area } = chart;
     const { skin, pal } = cfg;
     const pts = chart.getDatasetMeta(0)?.data ?? [];
-    const at = (i) => pts[i] && !pts[i].skip && Number.isFinite(pts[i].x) ? pts[i] : null;
+    const at = (i) => {
+      const p = pts[i];
+      return p && !p.skip && p.x >= area.left && p.x <= area.right && p.y >= area.top && p.y <= area.bottom ? p : null;
+    };
 
     // Direct labels: only the best and the latest reading.
     const best = at(cfg.bestIndex), latest = at(cfg.latest);

@@ -22,10 +22,10 @@ export const plotCss = `
 .ms-plot *{box-sizing:border-box}
 .ms-plot .ms-faint{color:var(--plot-muted);font-size:11px;margin:0}
 .ms-plot .ms-screen{position:relative;display:grid;gap:8px;padding:11px 11px 8px;border:1px solid var(--ms-line);border-radius:10px;background:var(--ms-surface);min-width:0}
-.ms-plot .ms-canvas-scroll{overflow-x:auto;max-width:100%}
-.ms-plot .ms-canvas{position:relative;height:clamp(190px,60cqw,330px);width:100%;border-radius:4px}
+.ms-plot .ms-canvas{min-width:0;overflow:hidden;position:relative;height:clamp(190px,60cqw,330px);width:100%;border-radius:4px}
 .ms-plot .ms-canvas:focus-visible{outline:2px solid var(--plot-accent);outline-offset:2px}
-.ms-plot canvas{display:block;width:100%;height:100%}
+.ms-plot canvas{display:block;width:100%;height:100%;cursor:grab}
+.ms-plot canvas:active{cursor:grabbing}
 .ms-plot .ms-beacon{position:absolute;width:14px;height:14px;border-radius:50%;border:2px solid var(--plot-accent);opacity:0;pointer-events:none}
 .ms-plot .ms-xname{justify-self:center;color:var(--plot-muted);font-size:10px;margin-top:-4px}
 

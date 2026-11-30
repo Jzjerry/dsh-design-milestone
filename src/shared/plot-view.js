@@ -2,6 +2,7 @@ import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTi
 import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
+import { commitViewport, viewportGestures } from './plot-viewport.js';
 import { hasMessage } from './i18n.js';
 
 /** Schema text is the fallback; a known metric uses the shipped label. */
@@ -154,7 +155,7 @@ export function createPlot(React, ChartJS) {
       const stroke = points.map((_, i) => withAlpha(baseColor(i), fade(i) * (kind[i] === 'plain' && isScatter && skin === 'native' ? 0.6 : 1)));
       const radius = (i) => (kind[i] === 'best' ? 3.8 : i === latestIndex ? 3.8 : kind[i] === 'fail' ? 4 : skin === 'paper' ? 2.8 : 2.6);
       const datasets = [{
-        data: points.map(({ x, y, record }, i) => ({ x: columns ? columns.labels[columns.positions[i]] : x, y, record })),
+        data: points.map(({ x, y, record }, i) => ({ x: columns ? columns.positions[i] : x, y, record })),
         showLine: false,
         pointRadius: points.map((_, i) => radius(i)),
         pointHoverRadius: 6,
@@ -192,13 +193,12 @@ export function createPlot(React, ChartJS) {
         const min = Math.min(...nums);
         const max = Math.max(...nums);
         const span = max - min || Math.abs(max) * 0.1 || 1;
-        if (log) {
-          const factor = span > 0 ? Math.max(1.5, 1 + span / (max || 1)) : 1.5;
-          return { min: min / factor, max: max * factor, minRange: 0 };
-        }
-        return { min: min - span * 0.2, max: max + span * 0.2, minRange: span * 1e-4 };
+        // Use the actual padded scale, so the first drag cannot jump to a
+        // second, independently calculated data boundary.
+        return { min: 'original', max: 'original', minRange: log ? 0 : span * 1e-4 };
       };
-      const xLimits = byCommit ? null : axisLimits(points.map(({ x }) => x), xLog);
+      const commits = columns && commitViewport(columns.labels);
+      const xLimits = commits?.limits ?? axisLimits(points.map(({ x }) => x), xLog);
       const yLimits = axisLimits(points.map(({ y }) => y), yLog);
       const prior = previousPoints(points);
       const latestReading = latestIndex >= 0 ? points[latestIndex] : null;
@@ -206,7 +206,7 @@ export function createPlot(React, ChartJS) {
       const tag = { native: [t('plot.best'), ''], lab: ['BEST ', 'NOW '], paper: [t('plot.bestHand'), t('plot.nowHand')] }[skin] || ['', ''];
       const chart = new ChartJS(canvas.getContext('2d'), {
         type: isScatter ? 'scatter' : 'line',
-        data: { labels: columns?.labels, datasets },
+        data: { datasets },
         options: {
           responsive: true,
           maintainAspectRatio: false,
@@ -229,20 +229,9 @@ export function createPlot(React, ChartJS) {
                 latest: latestReading ? `${tag[1]}${isScatter ? shortCommit(latestReading.record) : formatValue(latestReading.y)}` : '',
               },
             },
-            zoom: {
-              pan: { enabled: false },
-              // A commit-order axis is categorical: zoom only the value axis.
-              zoom: {
-                mode: byCommit ? 'y' : 'xy',
-                wheel: { enabled: true, speed: 0.08 },
-                pinch: { enabled: false },
-                onZoomComplete: ({ chart: instance }) => setZoomed(instance.isZoomedOrPanned?.() ?? true),
-              },
-              limits: {
-                ...(xLimits ? { x: xLimits } : {}),
-                ...(yLimits ? { y: yLimits } : {}),
-              },
-            },
+            zoom: viewportGestures({ x: xLimits, y: yLimits }, ({ chart: instance }) => {
+              if (chartRef.current === instance) setZoomed(instance.isZoomedOrPanned());
+            }),
             tooltip: {
               backgroundColor: pal.tipBg, titleColor: pal.tipInk, bodyColor: pal.tipInk, footerColor: pal.tipInk,
               borderColor: skin === 'lab' ? pal.trace : skin === 'paper' ? pal.ink : 'transparent', borderWidth: skin === 'native' ? 0 : 1,
@@ -274,11 +263,11 @@ export function createPlot(React, ChartJS) {
             },
           },
           scales: {
-            x: byCommit
+            x: commits
               ? {
-                  type: 'category',
+                  ...commits.axis,
                   title: { display: false },
-                  ticks: { color: pal.muted, font: { ...tickFont, family: skin === 'paper' ? pal.hand : pal.mono }, maxTicksLimit: 6, maxRotation: 0, autoSkip: true, padding: 4 },
+                  ticks: { color: pal.muted, font: { ...tickFont, family: skin === 'paper' ? pal.hand : pal.mono }, maxTicksLimit: 6, maxRotation: 0, autoSkip: true, callback: commits.tickLabel, padding: 4 },
                   grid: { display: false },
                   border: { display: skin !== 'lab', color: skin === 'paper' ? pal.ink : pal.grid },
                 }
@@ -490,10 +479,9 @@ export function createPlot(React, ChartJS) {
           h('span', { className: 'ms-run' }, 'RUN'), h('span', null, isScatter ? 'XY' : 'Y–T'), h('span', null, `${points.length} pts`), h('span', null, yLog ? 'LOG' : 'LIN')),
         readingBar,
         points.length
-          ? h('div', { className: 'ms-canvas-scroll' },
-              h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}`, style: { minWidth: columns ? 60 + columns.labels.length * 14 : 0 } },
-                h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}` }),
-                h('i', { ref: markRef, className: 'ms-beacon', 'aria-hidden': true })))
+          ? h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}` },
+              h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}` }),
+              h('i', { ref: markRef, className: 'ms-beacon', 'aria-hidden': true }))
           : h('p', { className: 'ms-faint' }, t('empty.points')),
         h('div', { className: 'ms-xname', 'aria-hidden': true }, byCommit ? t('chart.axis.commitTitle') : axisTitle(xMeta))),
       controls,
