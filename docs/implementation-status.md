@@ -27,7 +27,7 @@
 | 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
 | 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4；折线图与散点图可切换，X 轴默认是提交短 hash 的分类轴，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
 | 双目标散点图 | [client.src.js](../client.src.js) `trajectoryPlugin` | 默认取 schema 的两个目标，目标不变化时退回首个变化最多的指标对；按提交顺序画箭头，多分支时按分支着色并给出图例 |
-| 本地化 | [src/shared/i18n.js](../src/shared/i18n.js)、[locale/](../locale) | 面板文案 zh/en 双语，跟随 Client locale 并在切换时重绘；双语文案键集合由测试保证一致 |
+| 本地化 | [src/shared/i18n.js](../src/shared/i18n.js)、[locale/](../locale) | 面板文案、指标名与单位 zh/en 双语，未收录的指标回落到 schema 原文；跟随 Client locale 并在切换时重绘 |
 | Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，含 `shortCommit` 与分类轴序列，供测试直接导入 |
 
 ## 2. 与计划的关键偏离
@@ -60,6 +60,7 @@
 - **自建仓库 LOC 自测**：在临时仓库中以 `code_stats` 预设跑通 baseline → 改动 → 评测：`total_loc` 77 → 83（新增 `src/extra.js`），改动受保护测试文件时记录为 `TAINTED`，恢复基线内容后回到 `VERIFIED`；同一 Session 的面板快照返回该项目与 3 条记录，未知 Session 返回 `SESSION_UNAVAILABLE`。
 - **本仓库已绑定 Milestone**：`code_stats` 预设，基线 `bl_a7233c84` 锚在 `7eeb069`；`total_loc=3831`、`code_files=23`、`max_file_loc=938`、`test_pass_rate=1`，隔离为 `clone` + 沙箱 `full`。此仓库只把 `scripts/milestone/eval.mjs` 列为受保护文件，`tests/**` 保持可编辑；`.dsh/milestone/` 本地存储已被 `.gitignore` 排除。
 - **可视化曲线（Chart.js）**：面板改用打包进 `client.js` 的 Chart.js v4 折线图，X 轴可在「记录顺序」与任意指标间切换，Y 轴在任意指标间切换；实测 X 轴切到 `Total lines of code`、Y 轴切到 `Average file size` 后刻度与轴标题同步更新，悬停提示显示 commit、数值与可信等级，空值记录被跳过并在脚注写明 `N / M 条记录有这两个指标`。`chart.js` 与 `esbuild` 仅为开发依赖，安装后的 Bundle 仍无运行时依赖、无需构建。
+- **指标文案本地化**：`metric.*` 与 `unit.*` 词条补齐中英两份，轴标题与下拉框使用同一套翻译；面板里原来的目标摘要行（`max_file_loc minimize vs test_pass_rate maximize`）已移除，因为它在单目标或方向未变时不传达任何进展信息。
 - **散点图与本地化**：散点视图实测画出 4 个点并按提交顺序连出箭头（`3.8k→4.1k→(上跳)→4.2k`），折线/散点切换正常；面板文案实测在英文界面渲染为英文，中文词典由测试校验键一致与占位符替换，未在真实界面切换语言验证。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
 
