@@ -8,6 +8,24 @@
 /** Pseudo axis: the record's commit, drawn as a category axis of short hashes. */
 export const COMMIT_KEY = '__commit__';
 
+/**
+ * Session telemetry axes. These read the record's `telemetry` snapshot (or the
+ * panel's session-log backfill) instead of a measured metric, and they are
+ * offered on X only: they answer "how much work did each record cost".
+ */
+export const TELEMETRY_AXES = [
+  { key: '__turns__', labelKey: 'axis.turns', source: 'telemetry', field: 'turns', unit: '' },
+  { key: '__tokens__', labelKey: 'axis.tokens', source: 'telemetry', field: 'tokens', unit: '' },
+  {
+    key: '__duration__',
+    labelKey: 'axis.duration',
+    source: 'telemetry',
+    field: 'elapsed_ms',
+    divisor: 60000,
+    unit: 'min',
+  },
+];
+
 /** Seven characters, the same prefix the panel prints next to each record. */
 export function shortCommit(record) {
   return String(record?.commit || '').slice(0, 7) || '—';
@@ -23,12 +41,34 @@ export function axisOptions(data) {
     key: metric.name,
     label: metric.label || metric.name,
     unit: metric.unit || '',
+    source: 'value',
   }));
-  return { x: [{ key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' }, ...metrics], y: metrics };
+  return {
+    x: [{ key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' }, ...TELEMETRY_AXES, ...metrics],
+    y: metrics,
+  };
 }
 
 function numeric(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Read one axis value from a record. Telemetry axes fall back to the record's
+ * snapshot; a record captured before telemetry existed has no value there and
+ * the point is skipped rather than plotted at zero.
+ *
+ * @param {any} record
+ * @param {{ key?: string, source?: string, field?: string, divisor?: number } | undefined} axis
+ */
+export function axisValue(record, axis) {
+  if (!axis) return null;
+  if (axis.source === 'telemetry') {
+    const raw = numeric(record?.telemetry?.[axis.field]);
+    if (raw === null) return null;
+    return axis.divisor ? raw / axis.divisor : raw;
+  }
+  return numeric(record?.values?.[axis.key]);
 }
 
 /**
@@ -39,20 +79,20 @@ function numeric(value) {
  * @param {string} xKey
  * @param {string} yKey
  */
-export function buildSeries(records, xKey, yKey) {
+export function buildSeries(records, xAxis, yAxis) {
   const points = [];
   (records || []).forEach((record) => {
-    const y = numeric(record?.values?.[yKey]);
+    const y = axisValue(record, yAxis);
     if (y === null) return;
-    if (xKey === COMMIT_KEY) {
+    if (xAxis?.key === COMMIT_KEY) {
       points.push({ x: shortCommit(record), y, record });
       return;
     }
-    const x = numeric(record?.values?.[xKey]);
+    const x = axisValue(record, xAxis);
     if (x === null) return;
     points.push({ x, y, record });
   });
-  if (xKey !== COMMIT_KEY) {
+  if (xAxis?.key !== COMMIT_KEY) {
     points.sort((a, b) => a.x - b.x || String(a.record.commit).localeCompare(String(b.record.commit)));
   }
   return points;
@@ -66,11 +106,11 @@ export function buildSeries(records, xKey, yKey) {
  * @param {string} xKey
  * @param {string} yKey
  */
-export function buildScatter(records, xKey, yKey) {
+export function buildScatter(records, xAxis, yAxis) {
   const points = [];
   (records || []).forEach((record) => {
-    const x = numeric(record?.values?.[xKey]);
-    const y = numeric(record?.values?.[yKey]);
+    const x = axisValue(record, xAxis);
+    const y = axisValue(record, yAxis);
     if (x === null || y === null) return;
     points.push({ x, y, record, branch: record?.branch || '' });
   });
@@ -139,8 +179,8 @@ export function niceScale(min, max, divisions = 4) {
 export function formatTick(value) {
   if (!Number.isFinite(value)) return '';
   const abs = Math.abs(value);
-  if (abs >= 10000) return `${Math.round(value / 1000)}k`;
-  if (abs >= 1000) return `${(value / 1000).toFixed(1)}k`;
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(abs >= 10_000_000 ? 0 : 1)}M`;
+  if (abs >= 1000) return `${(value / 1000).toFixed(abs >= 10_000 ? 0 : 1)}k`;
   if (abs >= 10) return String(Math.round(value));
   if (abs >= 1) return value.toFixed(1);
   return value.toFixed(2);

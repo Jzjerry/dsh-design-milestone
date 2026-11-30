@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
     /** Schema text is the fallback; a known metric uses the shipped label. */
     function metricText(t, kind, option) {
       if (!option) return '';
+      if (kind === 'metric' && option.labelKey) return t(option.labelKey);
       const key = `${kind}.${option.key}`;
       if (hasMessage(t.language, key)) return t(key);
       return kind === 'metric' ? (option.label || option.key) : option.unit || '';
@@ -270,8 +271,8 @@ window.__ModuleLoader__.load({
 
       const records = data.records || [];
       const byCommit = !isScatter && activeX === COMMIT_KEY;
-      const points = activeY
-        ? (isScatter ? buildScatter(records, activeX, activeY) : buildSeries(records, activeX, activeY))
+      const points = yMeta
+        ? (isScatter ? buildScatter(records, xMeta, yMeta) : buildSeries(records, xMeta, yMeta))
         : [];
 
       const branches = [];

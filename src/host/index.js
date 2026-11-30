@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import { registerPanelRoute } from './panel.js';
 import { createToolDefinitions, SYSTEM_PROMPT } from './tools.js';
+import { sessionSamples, summarizeSession } from './telemetry.js';
 import { MilestoneService } from './service.js';
 
 export const name = 'milestone';
@@ -32,6 +33,14 @@ export function apply(ctx, config = {}) {
   const sandbox = ctx.get('sandbox');
   const workingDirectory = ctx.get('workingDirectory');
   const systemPrompt = ctx.get('systemPrompt');
+  const sessions = ctx.get('sessions');
+
+  /** Plain event list for one Session, or null when it is not in memory. */
+  const eventsOf = (sessionId) => {
+    const session = sessions?.get?.(sessionId);
+    if (!session) return null;
+    return { createdAt: session.header?.createdAt, events: session.ownEvents() };
+  };
 
   const exec = makeExec({ subprocess, sandbox });
 
@@ -42,6 +51,14 @@ export function apply(ctx, config = {}) {
     logger: {
       info: (message) => ctx.logger?.info?.(`[milestone] ${message}`),
       warn: (message) => ctx.logger?.warn?.(`[milestone] ${message}`),
+    },
+    telemetry: async ({ sessionId }) => {
+      const plain = eventsOf(sessionId);
+      return plain ? summarizeSession(plain) : null;
+    },
+    sessionTimeline: (sessionId) => {
+      const plain = eventsOf(sessionId);
+      return plain ? sessionSamples(plain) : null;
     },
     resolveWorkingDirectory: async (agent) => {
       if (workingDirectory?.ensure) return workingDirectory.ensure(agent);

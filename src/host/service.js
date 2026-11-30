@@ -15,6 +15,7 @@ import { Git } from './git.js';
 import { Journal } from './journal.js';
 import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection.js';
 import { buildSchema, loadPreset, metricCatalog, schemaHash, validateSchema } from './schema.js';
+import { sampleAt } from './telemetry.js';
 
 const PLUGIN_VERSION = '0.1.0';
 const JOURNAL_DIR = '.dsh/milestone';
@@ -29,9 +30,10 @@ export class MilestoneService {
    *   logger?: { info: (message: string) => void, warn: (message: string) => void },
    *   resolveWorkingDirectory: (agent: unknown) => Promise<string>,
    *   telemetry?: (input: { sessionId?: string }) => Promise<Record<string, unknown> | null>,
+   *   sessionTimeline?: (sessionId?: string) => readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null,
    * }} options
    */
-  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry }) {
+  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry, sessionTimeline }) {
     this.fs = fs;
     this.exec = exec;
     this.sandboxAvailable = exec.sandboxAvailable === true;
@@ -39,6 +41,7 @@ export class MilestoneService {
     this.logger = logger ?? { info: () => {}, warn: () => {} };
     this.resolveWorkingDirectory = resolveWorkingDirectory;
     this.telemetry = telemetry;
+    this.sessionTimeline = sessionTimeline;
     /** @type {Map<string, { promise: Promise<unknown>, startedAt: string }>} */
     this.activeRuns = new Map();
     /** @type {Map<string, import('./protection.js').ProtectedMatcher>} */
@@ -565,10 +568,14 @@ export class MilestoneService {
       return { ok: true, initialized: false, repo: git.root, records: [], frontier: [] };
     }
     const notes = index.annotations;
+    const timeline = this.timelineFor(agent);
     const records = [...index.records.values()]
       .sort((a, b) => String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)))
       .slice(-60)
-      .map((record) => summarizeRecord(record, notes.get(record.record_id) ?? []));
+      .map((record) => {
+        const summary = summarizeRecord(record, notes.get(record.record_id) ?? []);
+        return this.withSessionTelemetry(summary, timeline);
+      });
     const pareto = await this.queryPareto({}, { agent });
     return {
       ok: true,
@@ -587,6 +594,49 @@ export class MilestoneService {
       active_runs: [...index.runs.values()]
         .filter((run) => run.status === 'running')
         .map((run) => ({ run_id: run.run_id, started_at: run.started_at })),
+    };
+  }
+
+  /**
+   * Cumulative session samples, or null when this Session cannot supply them.
+   *
+   * @param {unknown} agent
+   */
+  timelineFor(agent) {
+    if (!this.sessionTimeline) return null;
+    try {
+      return this.sessionTimeline(agent?.id);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Fill in turns/tokens/elapsed for a record that predates telemetry capture,
+   * using what the Session knew at the recorded commit time. Records written
+   * with telemetry keep their own snapshot: it is the authoritative value.
+   *
+   * @param {any} record
+   * @param {readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null} timeline
+   */
+  withSessionTelemetry(record, timeline) {
+    if (!record) return record;
+    const known = record.telemetry;
+    if (known && Number.isFinite(known.turns) && Number.isFinite(known.tokens)) return record;
+    if (!timeline || timeline.length === 0) return record;
+    const committedAt = Date.parse(record.committed_at);
+    if (!Number.isFinite(committedAt)) return record;
+    const sample = sampleAt(timeline, committedAt);
+    if (!sample) return record;
+    return {
+      ...record,
+      telemetry: {
+        ...(known ?? {}),
+        turns: sample.turns,
+        tokens: sample.tokens,
+        elapsed_ms: sample.elapsed_ms,
+        token_source: 'session-log',
+      },
     };
   }
 
@@ -981,6 +1031,7 @@ export function summarizeRecord(record, notes = [], metrics) {
     constraints_passed: finalized.constraints_passed,
     failed_constraints: (finalized.constraint_results ?? []).filter((entry) => entry.passed !== true).map((entry) => entry.id),
     values: selected,
+    telemetry: finalized.telemetry ?? null,
     hypothesis: finalized.agent_notes.hypothesis,
     observation: finalized.agent_notes.observation,
     record_hash: finalized.record_hash,

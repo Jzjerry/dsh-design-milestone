@@ -3,7 +3,18 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { registerPanelRoute } from '../src/host/panel.js';
-import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, niceScale, pickScatterAxes } from '../src/shared/chart-math.js';
+import {
+  COMMIT_KEY,
+  TELEMETRY_AXES,
+  axisOptions,
+  axisValue,
+  buildScatter,
+  buildSeries,
+  formatTick,
+  niceScale,
+  pickScatterAxes,
+} from '../src/shared/chart-math.js';
+import { foldEvents, sampleAt, sessionSamples, summarizeSession } from '../src/host/telemetry.js';
 import { MESSAGES, hasMessage, normalizeLocale, translate } from '../src/shared/i18n.js';
 
 test('rightbar body and title use the tab implementation ID, not its kind', async () => {
@@ -69,7 +80,7 @@ test('panel uses the authenticated Connection, and only resolves existing Agents
 
 test('chart offers the commit axis on X only and every metric on both real axes', () => {
   const options = axisOptions({ metrics: [{ name: 'total_loc', label: 'Total lines', unit: 'lines' }] });
-  assert.deepEqual(options.x.map(option => option.key), [COMMIT_KEY, 'total_loc']);
+  assert.deepEqual(options.x.map(option => option.key), [COMMIT_KEY, ...TELEMETRY_AXES.map(axis => axis.key), 'total_loc']);
   assert.deepEqual(options.y.map(option => option.key), ['total_loc']);
   assert.equal(options.x[0].labelKey, 'chart.axis.commit');
 });
@@ -81,7 +92,7 @@ test('chart skips records missing an axis instead of guessing a value', () => {
     { record_id: 'c', commit: 'ccc', values: { total_loc: 12 } },
   ];
   assert.deepEqual(
-    buildSeries(records, COMMIT_KEY, 'total_loc').map(point => [point.x, point.y]),
+    buildSeries(records, { key: COMMIT_KEY }, { key: 'total_loc', source: 'value' }).map(point => [point.x, point.y]),
     [['aaa', 10], ['ccc', 12]],
   );
 
@@ -90,8 +101,8 @@ test('chart skips records missing an axis instead of guessing a value', () => {
       { record_id: 'x', commit: 'x', values: { total_loc: 30, code_files: 2 } },
       { record_id: 'y', commit: 'y', values: { total_loc: 20, code_files: 5 } },
     ],
-    'total_loc',
-    'code_files',
+    { key: 'total_loc', source: 'value' },
+    { key: 'code_files', source: 'value' },
   );
   assert.deepEqual(byMetric.map(point => [point.x, point.y]), [[20, 5], [30, 2]]);
 });
@@ -106,6 +117,8 @@ test('chart scales cover every point on rounded tick bounds', () => {
   const flat = niceScale(7, 7);
   assert.ok(flat.min < 7 && flat.max > 7);
   assert.equal(formatTick(3831), '3.8k');
+  assert.equal(formatTick(60000), '60k');
+  assert.equal(formatTick(2500000), '2.5M');
   assert.equal(formatTick(0.75), '0.75');
 });
 
@@ -115,7 +128,11 @@ test('scatter keeps commit order, branch and only complete points', () => {
     { record_id: 'b', commit: 'bbb2222', branch: 'exp', values: { total_loc: 12 } },
     { record_id: 'c', commit: 'ccc3333', branch: 'main', values: { total_loc: 15, test_pass_rate: 0.9 } },
   ];
-  const points = buildScatter(records, 'total_loc', 'test_pass_rate');
+  const points = buildScatter(
+    records,
+    { key: 'total_loc', source: 'value' },
+    { key: 'test_pass_rate', source: 'value' },
+  );
   assert.deepEqual(
     points.map(point => [point.record.record_id, point.x, point.y, point.branch]),
     [['a', 10, 1, 'main'], ['c', 15, 0.9, 'main']],
@@ -165,4 +182,53 @@ test('metric names and units ship in both languages', () => {
   assert.equal(translate('en', 'metric.total_loc'), 'Total lines of code');
   assert.equal(translate('zh', 'unit.lines'), '行');
   assert.equal(hasMessage('zh', 'metric.unknown_metric'), false);
+});
+
+test('telemetry folds turns and tokens, and samples the past', () => {
+  const events = [
+    { type: 'turn/start', time: 1000, data: { turn: 1 } },
+    { type: 'assistant/message', time: 2000, data: { usage: { inputTokens: 100, outputTokens: 40 } } },
+    { type: 'turn/end', time: 2100, data: { turn: 1 } },
+    { type: 'turn/start', time: 3000, data: { turn: 2 } },
+    { type: 'assistant/message', time: 4000, data: { usage: { totalTokens: 200 } } },
+  ];
+  assert.deepEqual(foldEvents(events), { turns: 2, tokens: 340 });
+
+  const summary = summarizeSession({ createdAt: 0, events, now: 9000 });
+  assert.equal(summary.turns, 2);
+  assert.equal(summary.tokens, 340);
+  assert.equal(summary.elapsed_ms, 9000);
+  assert.equal(summary.token_source, 'session');
+
+  const samples = sessionSamples({ createdAt: 0, events });
+  assert.deepEqual(samples.map(sample => [sample.at, sample.turns, sample.tokens]), [
+    [1000, 1, 0],
+    [2000, 1, 140],
+    [3000, 2, 140],
+    [4000, 2, 340],
+  ]);
+  assert.equal(sampleAt(samples, 2500).tokens, 140);
+  assert.equal(sampleAt(samples, 5000).tokens, 340);
+  assert.equal(sampleAt(samples, 500), undefined);
+});
+
+test('telemetry axes read the record snapshot and skip records without one', () => {
+  const turnsAxis = TELEMETRY_AXES[0];
+  const tokensAxis = TELEMETRY_AXES[1];
+  const durationAxis = TELEMETRY_AXES[2];
+  assert.equal(axisValue({ telemetry: { turns: 3 } }, turnsAxis), 3);
+  assert.equal(axisValue({ values: { turns: 9 } }, turnsAxis), null);
+  assert.equal(axisValue({ telemetry: { elapsed_ms: 150000 } }, durationAxis), 2.5);
+
+  const points = buildSeries(
+    [
+      { record_id: 'a', commit: 'aaa', values: { total_loc: 10 }, telemetry: { turns: 2, tokens: 5000 } },
+      { record_id: 'b', commit: 'bbb', values: { total_loc: 12 } },
+      { record_id: 'c', commit: 'ccc', values: { total_loc: 14 }, telemetry: { turns: 5, tokens: 9000 } },
+    ],
+    turnsAxis,
+    { key: 'total_loc', source: 'value' },
+  );
+  assert.deepEqual(points.map(point => [point.x, point.y]), [[2, 10], [5, 14]]);
+  assert.equal(axisValue({ telemetry: { tokens: 9000 } }, tokensAxis), 9000);
 });
