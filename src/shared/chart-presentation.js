@@ -65,3 +65,75 @@ export function observeChartTheme(doc, onChange) {
   observer.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'style'] });
   return () => observer.disconnect();
 }
+
+// Fixed, theme-independent swatches for the opt-in "Color by Session" view.
+// The identity hash still decides the swatch, so a Session keeps its colour.
+export const SESSION_SWATCHES = ['#4e79a7', '#f28e2b', '#59a14f', '#b07aa1', '#e15759', '#76b7b2'];
+export function sessionSwatch(id) {
+  if (!id) return '#8a8f98';
+  let hash = 2166136261;
+  for (const c of id) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  return SESSION_SWATCHES[(hash >>> 0) % SESSION_SWATCHES.length];
+}
+
+/** Records that may define progress: trusted and passing every hard constraint. */
+export function eligibleRecord(record) {
+  return (record?.trust_level === 'VERIFIED' || record?.trust_level === 'ARTIFACT') && record?.constraints_passed === true;
+}
+
+const better = (goal, a, b) => (goal === 'maximize' ? a > b : a < b);
+
+/**
+ * Running best of Y in history order, aligned with `points`. Ineligible points
+ * neither set nor reset the best; `best` is the index of the overall winner.
+ */
+export function bestSoFar(points, goal) {
+  const series = new Array(points.length).fill(null);
+  if (goal !== 'minimize' && goal !== 'maximize') return { series, best: -1 };
+  const order = points.map((_, i) => i).sort((a, b) => points[a].order - points[b].order);
+  let best = -1;
+  for (const i of order) {
+    const { y, record } = points[i];
+    if (eligibleRecord(record) && typeof y === 'number' && Number.isFinite(y) && (best < 0 || better(goal, y, points[best].y))) best = i;
+    series[i] = best < 0 ? null : points[best].y;
+  }
+  return { series, best };
+}
+
+/**
+ * Two-dimensional Pareto frontier of the plotted points, returned as point
+ * indices sorted by X. The snapshot frontier spans every objective and is not
+ * the frontier of the two axes on screen.
+ */
+export function frontier2d(points, goalX, goalY) {
+  const goals = [goalX, goalY];
+  if (!goals.every((goal) => goal === 'minimize' || goal === 'maximize')) return [];
+  const sign = goals.map((goal) => (goal === 'maximize' ? -1 : 1));
+  const candidates = [];
+  points.forEach((point, i) => {
+    if (eligibleRecord(point.record) && Number.isFinite(point.x) && Number.isFinite(point.y)) candidates.push({ i, v: [point.x * sign[0], point.y * sign[1]] });
+  });
+  const dominated = (a, b) => b.v[0] <= a.v[0] && b.v[1] <= a.v[1] && (b.v[0] < a.v[0] || b.v[1] < a.v[1]);
+  const seen = new Set();
+  return candidates
+    .filter((a) => !candidates.some((b) => b !== a && dominated(a, b)))
+    // Identical measurements share one step on the staircase.
+    .filter(({ v }) => { const key = v.join(); if (seen.has(key)) return false; seen.add(key); return true; })
+    .map(({ i }) => i)
+    .sort((a, b) => points[a].x - points[b].x);
+}
+
+/** Whether a change is an improvement, a regression or neither, for this goal. */
+export function deltaTone(delta, goal) {
+  if (typeof delta !== 'number' || !Number.isFinite(delta)) return 'none';
+  if (delta === 0) return 'flat';
+  if (goal !== 'minimize' && goal !== 'maximize') return 'neutral';
+  return better(goal, delta, 0) ? 'good' : 'bad';
+}
+
+/** Plot corner where the ideal record would sit (Y grows upwards). */
+export function idealCorner(goalX, goalY) {
+  const known = (goal) => goal === 'minimize' || goal === 'maximize';
+  if (!known(goalX) || !known(goalY)) return null;
+  return { x: goalX === 'maximize' ? 'right' : 'left', y: goalY === 'maximize' ? 'top' : 'bottom' };
+}

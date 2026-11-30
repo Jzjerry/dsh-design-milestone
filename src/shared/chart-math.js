@@ -47,6 +47,7 @@ export function axisOptions(data) {
     key: metric.name,
     label: metric.label || metric.name,
     unit: metric.unit || '',
+    goal: metric.goal || 'none',
     source: 'value',
     category: metric.category || 'other',
     categoryLabel: metric.categoryLabel ?? null,

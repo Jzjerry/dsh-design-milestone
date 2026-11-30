@@ -47,19 +47,16 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
 
 ## Reading the side panel
 
-Axis menus group metrics by category: **Git** (commit order and time), **DSH**
-(turns, tokens and Session time), plus the schema's own categories such as
-**Code size** and **Tests**. A metric with no declared category is inferred or
-falls back to **Other**. Each numeric axis switches between a linear and a log
-scale; log is offered only when every plotted value is strictly positive.
-**Trade-offs** shows both the X and the Y reading, and hovering a point reports
-its distance from the previous point in commit order.
+The header stays on one line: switch between **Repo** and **Session** inline, open **ⓘ** for preset, `HEAD`, baseline and status notices, or open **⚙** (**Appearance**) to pick a reading style and motion level.
 
-Open **Milestone → Appearance** to choose a reading style. **Brief** emphasizes the selected metric, **Signal desk** adds a crosshair and the difference from a comparable verified evaluation when available, and **Field notes** puts the hypothesis first. Selecting a point opens its summary; **View full record** locates its evaluation in the folded commit archive. Use **Show in chart** to return.
+- **Brief** uses quiet host tokens with neutral measured points, an accent best-so-far step line (or 2D Pareto staircase in **Trade-offs**), hollow rings for non-`VERIFIED` runs, and red `×` marks for hard-constraint failures.
+- **Signal desk** renders the panel as a digital storage oscilloscope with a phosphor CRT graticule, glowing `CH1` / `CH2` channel readouts, persistence fading, and full-screen measurement cursors.
+- **Field notes** renders the panel as a ruled fountain-pen lab notebook with taped graph paper, hand-inked curves and circles, yellow highlighter along the Pareto frontier, and sticky-note selection callouts.
 
-**Whole repository** combines Sessions; **This Session** filters before the panel takes the latest 60 records. **Commit order** spaces distinct evaluated commits evenly, regardless of the elapsed time between them; choose **Commit time** for a clock-based axis. Arrows connect visible points in commit order, changing color when they pass from one Session to another. Turns, tokens and Session time accumulate within the selected scope: when a Session reappears, only its increase is added. Session time sums the observed Session durations, not the wall-clock span of overlapping Sessions. Missing measurements are not plotted as zero.
-
-Motion is saved separately from style. Choose **Off** for instant navigation, **Light** for selection feedback, or **Vivid** for animated navigation and record reveals. **System default** uses vivid motion unless the system requests reduced motion. Reduced motion takes precedence over all settings.
+Every reading style exposes the same three-tier hierarchy:
+1. **Glance (reading strip):** primary metric value, goal-colored Δ against the previous comparable run, best-so-far (or 2D frontier count), and status chips only when attention is needed.
+2. **Hover / select:** commit summary, hypothesis, axis readings, and Pareto status. Focus the chart and press `←` / `→` to step through commits, `Enter` to open the full record, or `Esc` to return to the latest reading.
+3. **Expand (`⋯`, `?`, and Archive):** axis `Lin` / `Log` switches, full commit-path toggle, opt-in **Color by Session** swatches, point picker, symbol guide, and the commit archive—where each record puts its metrics table and deltas first and folds hashes, isolation, sandbox and Session telemetry under **Provenance & environment**.
 
 ## Limitations
 

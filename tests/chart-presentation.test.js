@@ -69,3 +69,36 @@ test('theme redraw subscription covers dark mode and custom tokens, releases obs
   dispose();
   assert.equal(released, true);
 });
+
+import { bestSoFar, deltaTone, eligibleRecord, frontier2d, idealCorner, sessionSwatch, SESSION_SWATCHES } from '../src/shared/chart-presentation.js';
+
+const ok = { trust_level: 'VERIFIED', constraints_passed: true };
+const pt = (order, x, y, record = ok) => ({ order, x, y, record });
+
+test('best-so-far follows history order, honours the goal and skips untrusted runs', () => {
+  const points = [pt(0, 0, 10), pt(2, 2, 7), pt(1, 1, 4, { trust_level: 'TAINTED', constraints_passed: true }), pt(3, 3, 9), pt(4, 4, 6, { ...ok, constraints_passed: false })];
+  assert.deepEqual(bestSoFar(points, 'minimize'), { series: [10, 7, 10, 7, 7], best: 1 });
+  assert.deepEqual(bestSoFar(points, 'maximize').series, [10, 10, 10, 10, 10]);
+  assert.deepEqual(bestSoFar(points, 'none'), { series: [null, null, null, null, null], best: -1 });
+  assert.equal(eligibleRecord({ trust_level: 'ARTIFACT', constraints_passed: true }), true);
+});
+
+test('2-D frontier uses the plotted axes and goals, sorted by X, deduplicated', () => {
+  const points = [pt(0, 1, 1), pt(1, 2, 3), pt(2, 3, 2), pt(3, 4, 4), pt(4, 4, 4), pt(5, 0, 9, { trust_level: 'TAINTED' })];
+  assert.deepEqual(frontier2d(points, 'maximize', 'maximize'), [3]);
+  assert.deepEqual(frontier2d(points, 'minimize', 'minimize'), [0]);
+  assert.deepEqual(frontier2d(points, 'minimize', 'maximize'), [0, 1, 3]);
+  assert.deepEqual(frontier2d(points, 'none', 'maximize'), []);
+});
+
+test('delta tone and ideal corner follow the optimisation direction', () => {
+  assert.equal(deltaTone(-2, 'minimize'), 'good');
+  assert.equal(deltaTone(-2, 'maximize'), 'bad');
+  assert.equal(deltaTone(0, 'maximize'), 'flat');
+  assert.equal(deltaTone(3, 'none'), 'neutral');
+  assert.equal(deltaTone(null, 'minimize'), 'none');
+  assert.deepEqual(idealCorner('minimize', 'maximize'), { x: 'left', y: 'top' });
+  assert.equal(idealCorner('none', 'maximize'), null);
+  assert.ok(SESSION_SWATCHES.includes(sessionSwatch('abc')));
+  assert.equal(sessionSwatch('abc'), sessionSwatch('abc'));
+});
