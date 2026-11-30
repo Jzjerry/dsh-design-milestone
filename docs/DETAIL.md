@@ -55,8 +55,8 @@ The header stays on one line: switch between **Repo** and **Session** inline, op
 
 Every reading style exposes the same three-tier hierarchy:
 1. **Glance (reading strip):** primary metric value, goal-colored Δ against the previous comparable run, best-so-far (or 2D frontier count), and status chips only when attention is needed.
-2. **Hover / select:** commit summary, hypothesis, axis readings, and Pareto status. Focus the chart and press `←` / `→` to step through commits, `Enter` to open the full record, or `Esc` to return to the latest reading.
-3. **Expand (`⋯`, `?`, and Archive):** axis `Lin` / `Log` switches, full commit-path toggle, opt-in **Color by Session** swatches, point picker, symbol guide, and the commit archive—where each record puts its metrics table and deltas first and folds hashes, isolation, sandbox and Session telemetry under **Provenance & environment**.
+2. **Hover / select:** commit summary, hypothesis, axis readings, and Pareto status. Focus the chart and press `←` / `→` to step through commits, `Enter` to open the full record, or `Esc` to return to the latest reading. Scroll over the plot to zoom both axes around the pointer; double-click or use **Reset zoom** to return to the full range.
+3. **Expand (`⋯`, `?`, and Archive):** axis `Lin` / `Log` switches, best-so-far envelope toggle, full commit-path toggle, opt-in **Color by Session** swatches, point picker, zoom reset, symbol guide, and the commit archive—where each record puts its metrics table and deltas first and folds hashes, isolation, sandbox and Session telemetry under **Provenance & environment**.
 
 ## Limitations
 

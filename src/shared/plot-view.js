@@ -1,4 +1,4 @@
-import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
+import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit, zoomRange } from './chart-math.js';
 import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
@@ -66,7 +66,11 @@ export function createPlot(React, ChartJS) {
     const [xScale, setXScale] = React.useState('linear');
     const [yScale, setYScale] = React.useState('linear');
     const [showPath, setShowPath] = React.useState(false);
+    const [showBest, setShowBest] = React.useState(true);
     const [bySession, setBySession] = React.useState(false);
+    const [zoomed, setZoomed] = React.useState(false);
+    const zoomRef = React.useRef({ x: null, y: null });
+    const resetZoomRef = React.useRef(null);
     const canvasRef = React.useRef(null);
     const plotRef = React.useRef(null);
 
@@ -110,6 +114,12 @@ export function createPlot(React, ChartJS) {
     const corner = isScatter ? idealCorner(goalX, goalY) : null;
     const pathOrder = isScatter ? history : points.map((_, i) => i);
     const tail = history.slice(-5);
+    const axisKey = `${activeX}|${activeY}|${xLog}|${yLog}`;
+    const axisKeyRef = React.useRef(axisKey);
+    if (axisKeyRef.current !== axisKey) {
+      axisKeyRef.current = axisKey;
+      zoomRef.current = { x: null, y: null };
+    }
     const [themeRevision, setThemeRevision] = React.useState(0);
     React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
@@ -122,7 +132,7 @@ export function createPlot(React, ChartJS) {
     const unitOf = (meta) => (meta ? metricText(t, 'unit', meta) : '');
     const goalGlyph = (goal) => goal === 'minimize' ? t('plot.lower') : goal === 'maximize' ? t('plot.higher') : '';
 
-    const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, colorSessions,
+    const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions,
       points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed]),
     ]);
     const chartRef = React.useRef(null);
@@ -183,6 +193,12 @@ export function createPlot(React, ChartJS) {
         border: { display: skin !== 'lab', color: skin === 'paper' ? pal.ink : pal.grid },
       });
 
+      const zoomOf = (axis, log) => {
+        const range = zoomRef.current[axis];
+        return range && Number.isFinite(range.min) && Number.isFinite(range.max) && (!log || range.min > 0) ? range : null;
+      };
+      const xView = !byCommit ? zoomOf('x', xLog) : null;
+      const yView = zoomOf('y', yLog);
       const prior = previousPoints(points);
       const latestReading = latestIndex >= 0 ? points[latestIndex] : null;
       const bestReading = best.best >= 0 ? points[best.best] : null;
@@ -204,7 +220,7 @@ export function createPlot(React, ChartJS) {
           plugins: {
             legend: { display: false },
             msOverlay: {
-              skin, pal, mode: isScatter ? 'scatter' : 'line', path: pathOrder, showPath, step: historyX,
+              skin, pal, mode: isScatter ? 'scatter' : 'line', path: pathOrder, showPath, step: historyX && showBest,
               best: best.series, bestIndex: isScatter ? -1 : best.best, frontier, corner, tail, latest: latestIndex, selected: -1,
               cornerText: corner ? t(skin === 'lab' ? 'plot.idealLab' : 'plot.ideal') : '',
               labels: {
@@ -251,13 +267,14 @@ export function createPlot(React, ChartJS) {
                   grid: { display: false },
                   border: { display: skin !== 'lab', color: skin === 'paper' ? pal.ink : pal.grid },
                 }
-              : { ...linearAxis(xMeta, xLog, isScatter ? { grace: '8%' } : {}), grid: { display: false } },
-            y: { ...linearAxis(yMeta, yLog, { grace: '10%' }), grid },
+              : { ...linearAxis(xMeta, xLog, isScatter ? { grace: '8%' } : {}), min: xView?.min, max: xView?.max, grid: { display: false } },
+            y: { ...linearAxis(yMeta, yLog, { grace: '10%' }), min: yView?.min, max: yView?.max, grid },
           },
         },
         plugins: [overlayPlugin],
       });
       chartRef.current = chart;
+      setZoomed(Boolean(zoomRef.current.x || zoomRef.current.y));
       return () => { chart.destroy(); chartRef.current = null; };
       // The signature covers every value the chart draws.
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -272,6 +289,70 @@ export function createPlot(React, ChartJS) {
       const p = index >= 0 && chart.getDatasetMeta(0).data[index];
       if (p && markRef.current) { markRef.current.style.left = `${p.x}px`; markRef.current.style.top = `${p.y}px`; }
     }, [signature, selectedId]);
+
+    // Wheel zoom: the view lives in a ref so a data refresh keeps it.
+    React.useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return undefined;
+      const domainOf = (values, log) => {
+        const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v) && (!log || v > 0));
+        return nums.length ? { min: Math.min(...nums), max: Math.max(...nums) } : null;
+      };
+      const apply = () => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        for (const axis of ['x', 'y']) {
+          const config = chart.options.scales?.[axis];
+          if (!config || (axis === 'x' && byCommit)) continue;
+          const range = zoomRef.current[axis];
+          config.min = range ? range.min : undefined;
+          config.max = range ? range.max : undefined;
+        }
+        chart.update('none');
+        setZoomed(Boolean(zoomRef.current.x || zoomRef.current.y));
+      };
+      const reset = (axis) => {
+        if (axis === 'x' || axis === 'y') zoomRef.current[axis] = null;
+        else zoomRef.current = { x: null, y: null };
+        apply();
+      };
+      resetZoomRef.current = reset;
+      const onWheel = (event) => {
+        const chart = chartRef.current;
+        if (!chart?.chartArea) return;
+        const { chartArea } = chart;
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const px = ((event.clientX - rect.left) / rect.width) * chart.width;
+        const py = ((event.clientY - rect.top) / rect.height) * chart.height;
+        if (px < chartArea.left - 6 || px > chartArea.right + 6 || py < chartArea.top - 6 || py > chartArea.bottom + 6) return;
+        event.preventDefault();
+        const factor = Math.min(2, Math.max(0.5, Math.exp(event.deltaY * 0.0012)));
+        const next = { ...zoomRef.current };
+        const xs = chart.scales?.x;
+        const ys = chart.scales?.y;
+        if (!byCommit && xs) {
+          const range = zoomRange(xs.min, xs.max, xs.getValueForPixel(px), factor, xLog, domainOf(points.map(({ x }) => x), xLog));
+          if (range) next.x = range;
+        }
+        if (ys) {
+          const range = zoomRange(ys.min, ys.max, ys.getValueForPixel(py), factor, yLog, domainOf(points.map(({ y }) => y), yLog));
+          if (range) next.y = range;
+        }
+        if (!next.x && !next.y) return;
+        zoomRef.current = next;
+        apply();
+      };
+      const onDouble = () => reset();
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+      canvas.addEventListener('dblclick', onDouble);
+      return () => {
+        canvas.removeEventListener('wheel', onWheel);
+        canvas.removeEventListener('dblclick', onDouble);
+        resetZoomRef.current = null;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [signature, byCommit, xLog, yLog]);
 
     const stopCue = React.useRef(null);
     React.useLayoutEffect(() => () => stopCue.current?.(), [motion, cue, selectedId, signature]);
@@ -388,7 +469,11 @@ export function createPlot(React, ChartJS) {
       h('div', { className: 'ms-pop-body' },
         h('div', { className: 'ms-pop-row' }, lineXIsNumeric && scaleSwitch('x', xLog ? 'log' : 'linear', setXScale, xLogOk), scaleSwitch('y', yLog ? 'log' : 'linear', setYScale, yLogOk)),
         isScatter && check(showPath, setShowPath, t('plot.showPath')),
+        !isScatter && check(showBest, setShowBest, t('plot.bestEnvelope')),
         check(colorSessions, setBySession, t('plot.bySession'), !multiSession),
+        h('div', { className: 'ms-pop-row' },
+          h('button', { type: 'button', className: 'ms-zoom-reset', disabled: !zoomed, onClick: () => resetZoomRef.current?.() }, t('plot.resetZoom')),
+          h('small', { className: 'ms-faint' }, t('plot.zoomHint'))),
         points.length > 0 && h('label', { className: 'ms-pop-col' }, t('chart.choosePoint'),
           h('select', { value: selectedPoint && !hiddenByFilter ? selectedId : '', onChange: (event) => onSelect?.(event.target.value) },
             h('option', { value: '', disabled: true }, t('chart.choosePoint')),
@@ -396,7 +481,7 @@ export function createPlot(React, ChartJS) {
     const legendItems = [
       ['dot', t('plot.key.verified')], ['ring', t('plot.key.tainted')], ['cross', t('plot.key.failed')],
       ['accent', t(isScatter ? 'plot.key.frontierPoint' : 'plot.key.best')],
-      ...(isScatter ? [['stair', t('plot.key.frontier')], ['tail', t('plot.key.tail')]] : [['line', t('plot.key.path')], ...(historyX ? [['step', t('plot.key.step')]] : [])]),
+      ...(isScatter ? [['stair', t('plot.key.frontier')], ['tail', t('plot.key.tail')]] : [['line', t('plot.key.path')], ...(historyX && showBest ? [['step', t('plot.key.step')]] : [])]),
       ['keys', t('plot.key.keyboard')],
     ];
     const help = h('details', { className: 'ms-pop ms-help' },
@@ -406,7 +491,7 @@ export function createPlot(React, ChartJS) {
     const controls = h('div', { className: 'ms-ctrl' },
       h('label', { className: 'ms-axis' }, h('span', null, t('chart.y')), select('y', activeY, yOptions, isScatter ? setScatterY : setLineY)),
       h('label', { className: 'ms-axis' }, h('span', null, t('chart.x')), select('x', activeX, isScatter ? yOptions : xOptions, isScatter ? setScatterX : setLineX)),
-      h('span', { className: 'ms-ctrl-end' }, more, help));
+      h('span', { className: 'ms-ctrl-end' }, zoomed && h('button', { type: 'button', className: 'ms-zoom-reset', title: t('plot.zoomHint'), onClick: () => resetZoomRef.current?.() }, t('plot.resetZoom')), more, help));
 
     const legend = branches.length > 1 || filter !== null
       ? h('div', { className: 'ms-chips', role: 'group', 'aria-label': t('chart.branchLegend') },
@@ -441,7 +526,7 @@ export function createPlot(React, ChartJS) {
         readingBar,
         points.length
           ? h('div', { className: 'ms-canvas-scroll' },
-              h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')}`, style: { minWidth: columns ? 60 + columns.labels.length * 14 : 0 } },
+              h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}`, style: { minWidth: columns ? 60 + columns.labels.length * 14 : 0 } },
                 h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}` }),
                 h('i', { ref: markRef, className: 'ms-beacon', 'aria-hidden': true })))
           : h('p', { className: 'ms-faint' }, t('empty.points')),

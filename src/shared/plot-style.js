@@ -63,6 +63,9 @@ export const plotCss = `
 .ms-plot .ms-axis>span{font-size:10px;font-weight:700;color:var(--plot-muted)}
 .ms-plot select{font:inherit;font-size:11px;min-height:26px;max-width:100%;min-width:0;flex:1;padding:3px 6px;border:1px solid var(--ms-line-strong);border-radius:6px;background:var(--ms-base);color:inherit}
 .ms-plot .ms-ctrl-end{display:flex;gap:4px;margin-inline-start:auto}
+.ms-plot .ms-zoom-reset{font:inherit;font-size:10.5px;font-weight:600;padding:2px 8px;border:1px dashed var(--ms-line-strong);border-radius:5px;background:transparent;color:var(--plot-muted);cursor:pointer}
+.ms-plot .ms-zoom-reset:disabled{opacity:.45;cursor:default}
+.ms-plot .ms-canvas{cursor:crosshair}
 .ms-plot .ms-pop{position:relative}
 .ms-plot .ms-pop>summary{list-style:none;display:grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border:1px solid var(--ms-line-strong);border-radius:6px;cursor:pointer;color:var(--plot-muted);font-weight:700;user-select:none}
 .ms-plot .ms-pop>summary::-webkit-details-marker{display:none}
