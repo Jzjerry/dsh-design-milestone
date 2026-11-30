@@ -233,3 +233,32 @@ test('records written by another Session stay visible in the repository scope', 
   assert.deepEqual(all.records.map(record => record.session_id), [AGENT.id, other.id]);
   assert.deepEqual(all.sessions.map(session => session.records), [1, 1]);
 });
+
+test('a successful run publishes the journal to a sidecar note', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  const result = await service.runEval({ hypothesis: 'publish the journal' }, { agent: AGENT, sessionId: AGENT.id });
+
+  const notes = await repo.git('notes', '--ref=milestone', 'list');
+  assert.match(String(notes.stdout).trim(), /^[0-9a-f]{40}\s+[0-9a-f]{40}$/m);
+
+  const envelope = String((await repo.git('notes', '--ref=milestone', 'show', result.record.commit)).stdout);
+  const parsed = JSON.parse(envelope);
+  assert.equal(parsed.version, 1);
+  assert.match(parsed.records_jsonl, /record\.committed/);
+  assert.match(parsed.schema_json, /code_stats/);
+});
+
+test('a checkout without a local journal hydrates it from the sidecar note', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await service.runEval({ hypothesis: 'hydrate on a fresh checkout' }, { agent: AGENT, sessionId: AGENT.id });
+
+  await fs.rm(path.join(repo.root, '.dsh/milestone'), { recursive: true, force: true });
+  await assert.rejects(() => fs.readFile(path.join(repo.root, '.dsh/milestone/records.jsonl'), 'utf8'));
+
+  const snapshot = await service.panelSnapshot({ agent: AGENT });
+  assert.equal(snapshot.initialized, true);
+  assert.equal(snapshot.records.length, 1);
+  assert.ok(await fs.readFile(path.join(repo.root, '.dsh/milestone/records.jsonl'), 'utf8'));
+});

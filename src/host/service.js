@@ -19,7 +19,10 @@ import { sampleAt, sessionSamples } from './telemetry.js';
 
 const PLUGIN_VERSION = '0.1.0';
 const JOURNAL_DIR = '.dsh/milestone';
+/** Sidecar ref that carries the journal to every clone of the repository. */
 const NOTES_REF = 'milestone';
+const NOTE_VERSION = 1;
+
 
 export class MilestoneService {
   /**
@@ -72,6 +75,7 @@ export class MilestoneService {
     const git = await Git.discover(this.exec, cwd);
     const repoId = await git.repoId();
     const dir = path.join(git.root, this.journalDir);
+    await this.hydrateFromNotes(git, dir).catch(() => {});
     const journal = await Journal.open({ fs: this.fs, dir, repoId });
     return { git, repoId, dir, journal, cwd };
   }
@@ -83,6 +87,84 @@ export class MilestoneService {
     const schema = index.project ? await this.readSchema(context.dir) : null;
     if (schema) this.cacheMatcher(agent, context.git.root, schema);
     return { ...context, index, schema };
+  }
+
+  /**
+   * Restore the local journal from the sidecar note when this checkout has none,
+   * which is what a fresh clone or a second machine looks like.
+   *
+   * @param {import('./git.js').Git} git
+   * @param {string} dir
+   */
+  async hydrateFromNotes(git, dir) {
+    if (this.config.publish === false) return false;
+    const recordsFile = path.join(dir, 'records.jsonl');
+    const present = await this.fs
+      .readFile(recordsFile, 'utf8')
+      .then((text) => text.trim().length > 0)
+      .catch(() => false);
+    if (present) return false;
+    const entries = await git.notesList(NOTES_REF);
+    if (entries.length === 0) return false;
+
+    let newest = null;
+    for (const entry of entries.slice(0, 20)) {
+      let envelope;
+      try {
+        envelope = JSON.parse(await git.notesShow(entry.revision, NOTES_REF));
+      } catch {
+        continue;
+      }
+      if (!envelope || envelope.version !== NOTE_VERSION) continue;
+      if (!newest || String(envelope.published_at) > String(newest.envelope.published_at)) {
+        newest = { envelope, revision: entry.revision };
+      }
+    }
+    if (!newest) return false;
+
+    await this.fs.mkdir(dir, { recursive: true });
+    if (typeof newest.envelope.records_jsonl === 'string') {
+      await writeFileAtomic(this.fs, recordsFile, newest.envelope.records_jsonl);
+    }
+    if (typeof newest.envelope.schema_json === 'string') {
+      const schemaFile = path.join(dir, 'schema.json');
+      const exists = await this.fs
+        .readFile(schemaFile, 'utf8')
+        .then(() => true)
+        .catch(() => false);
+      if (!exists) await writeFileAtomic(this.fs, schemaFile, newest.envelope.schema_json);
+    }
+    this.logger.info(`hydrated the journal from refs/notes/${NOTES_REF} at ${newest.revision.slice(0, 7)}`);
+    return true;
+  }
+
+  /**
+   * Publish the journal as a note on the evaluated commit, so `git fetch` can
+   * carry the history to another clone. Best effort: a failure never fails a run.
+   *
+   * @param {{ git: import('./git.js').Git, dir: string, repoId: string }} context
+   * @param {string} commitId
+   */
+  async publishJournal(context, commitId) {
+    if (this.config.publish === false) return null;
+    const [records, schema] = await Promise.all([
+      this.fs.readFile(path.join(context.dir, 'records.jsonl'), 'utf8'),
+      this.fs.readFile(path.join(context.dir, 'schema.json'), 'utf8'),
+    ]);
+    const envelope = {
+      version: NOTE_VERSION,
+      published_at: new Date().toISOString(),
+      repo_id: context.repoId,
+      schema_json: schema,
+      records_jsonl: records,
+    };
+    const tmp = path.join(os.tmpdir(), `milestone-note-${randomUUID()}.json`);
+    await this.fs.writeFile(tmp, JSON.stringify(envelope));
+    try {
+      return await context.git.notesAddFile(commitId, NOTES_REF, tmp);
+    } finally {
+      await this.fs.rm(tmp, { force: true }).catch(() => {});
+    }
   }
 
   /**
@@ -450,6 +532,10 @@ export class MilestoneService {
         record_id: record.record_id,
         trust_level: trustLevel,
         duration_sec: (Date.now() - startedMs) / 1000,
+      });
+      await this.publishJournal(context, record.commit.id).catch((error) => {
+        this.logger.warn(`journal publish failed: ${error.message}`);
+        return null;
       });
       return record;
     } finally {

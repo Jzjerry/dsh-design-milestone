@@ -155,6 +155,40 @@ export class Git {
   }
 
   /**
+   * Attach a file as the note of one revision. `-F` avoids shell quoting and
+   * stdin, which the subprocess adapter does not expose.
+   *
+   * @param {string} revision
+   * @param {string} ref
+   * @param {string} file
+   */
+  async notesAddFile(revision, ref, file) {
+    const result = await this.run(['notes', `--ref=${ref}`, 'add', '-f', '-F', file, revision], { allowFailure: true });
+    if (result.code !== 0) {
+      throw new MilestoneError(ErrorCode.GIT_FAILED, 'Could not write the Milestone journal note', {
+        stderr: result.stderr.trim().slice(0, 400),
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Every note as `{ note, revision }`, newest revision first.
+   *
+   * @param {string} ref
+   */
+  async notesList(ref) {
+    const result = await this.run(['notes', `--ref=${ref}`, 'list'], { allowFailure: true });
+    if (result.code !== 0) return [];
+    const entries = [];
+    for (const line of result.stdout.split('\n')) {
+      const [note, revision] = line.trim().split(/\s+/);
+      if (note && revision) entries.push({ note, revision });
+    }
+    return entries;
+  }
+
+  /**
    * @param {string} revision
    * @param {string} ref
    */
