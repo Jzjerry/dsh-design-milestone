@@ -25,8 +25,8 @@
 | 测试 | `tests/*.test.js` | 30 个用例，覆盖核心逻辑与真实临时仓库集成，包含面板注册键及快照路由的回归测试 |
 | 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot?sessionId=` 走 DSH Connection，仅 Host 所有者可查询活动会话；已撤下旧公开路由 |
 | 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
-| 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4 折线图；X 轴可选记录顺序或任意指标，Y 轴选任意指标，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
-| Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，供测试直接导入 |
+| 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4 折线图；X 轴默认是提交短 hash 的分类轴，也可切任意指标，Y 轴选任意指标，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
+| Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，含 `shortCommit` 与分类轴序列，供测试直接导入 |
 
 ## 2. 与计划的关键偏离
 
