@@ -29,7 +29,7 @@
 | 双目标散点图 | [client.src.js](../client.src.js) `trajectoryPlugin` | 默认取 schema 的两个目标，目标不变化时退回首个变化最多的指标对；按提交顺序画箭头，多分支时按分支着色并给出图例 |
 | 本地化 | [src/shared/i18n.js](../src/shared/i18n.js)、[locale/](../locale) | 面板文案、指标名与单位 zh/en 双语，未收录的指标回落到 schema 原文；跟随 Client locale 并在切换时重绘 |
 | 会话用量横轴 | [src/host/telemetry.js](../src/host/telemetry.js)、[service.js](../src/host/service.js) | 折线 X 轴可选对话轮数、累计 Token、Session 用时；记录时快照 `telemetry`，历史记录按提交时间从 Session 日志回填 |
-| 多 Session 视图 | [service.js](../src/host/service.js)、[client.src.js](../client.src.js) | 面板可切「本 Session / 本仓库全部」；每条记录按自己的 `session_id` 回填，多条会话时按会话分色并支持「提交时间」横轴 |
+| 多 Session 视图 | [service.js](../src/host/service.js)、[client.src.js](../client.src.js) | 默认「本仓库全部」（同仓库任意 Session 都能看到历史），可按「本 Session」筛选；每条记录按自己的 `session_id` 回填，多条会话时按会话分色并支持「提交时间」横轴 |
 | Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，含 `shortCommit` 与分类轴序列，供测试直接导入 |
 
 ## 2. 与计划的关键偏离
