@@ -6,11 +6,19 @@
  * both languages without a running page.
  */
 
+import { archiveLabels } from './record-archive.js';
+import { chartLabels } from './chart-labels.js';
+
 export const LANGUAGES = ['en', 'zh'];
 
 /** @type {{ en: Record<string, string>, zh: Record<string, string> }} */
 export const MESSAGES = {
   en: {
+    ...archiveLabels.en, ...chartLabels.en,
+    'ui.looks': 'Appearance', 'ui.scope': 'Record scope', 'ui.views': 'Views',
+    'ui.line': 'Trend', 'ui.scatter': 'Trade-offs', 'ui.archive': 'Archive',
+    'ui.stale': 'Refresh failed. Showing the last snapshot; retrying automatically.',
+    'ui.native': 'Native', 'ui.lab': 'Lab', 'ui.paper': 'Paper',
     loading: 'Loading Milestone…',
     'error.ownerOnly': 'Milestone is available only to the signed-in Host owner.',
     'error.http': 'Could not load the Milestone panel (HTTP {status}).',
@@ -61,6 +69,11 @@ export const MESSAGES = {
     'unit.min': 'min',
   },
   zh: {
+    ...archiveLabels['zh-CN'], ...chartLabels['zh-CN'],
+    'ui.looks': '外观', 'ui.scope': '记录范围', 'ui.views': '视图',
+    'ui.line': '趋势', 'ui.scatter': '指标关系', 'ui.archive': '记录',
+    'ui.stale': '刷新失败，暂时显示上次的数据，稍后将自动重试。',
+    'ui.native': '原生', 'ui.lab': '实验室', 'ui.paper': '纸本',
     loading: '正在加载 Milestone…',
     'error.ownerOnly': 'Milestone 仅对已登录的 Host 所有者开放。',
     'error.http': '无法加载 Milestone 面板（HTTP {status}）。',

@@ -1,5 +1,7 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
 import { COMMIT_KEY, TIME_KEY, axisOptions, buildScatter, buildSeries, formatTick, groupBySession, pickScatterAxes } from './src/shared/chart-math.js';
+import { observeChartTheme, scatterLinks } from './src/shared/chart-presentation.js';
+import { createWorkspace } from './src/shared/workspace.js';
 import { hasMessage, translate } from './src/shared/i18n.js';
 
 ChartJS.register(...registerables);
@@ -208,7 +210,7 @@ window.__ModuleLoader__.load({
         throw fail('error.http', { status: response.status });
       }
       const data = await response.json();
-      if (!response.ok && !data?.error) throw fail('error.request', { status: response.status });
+      if (!response.ok && (response.status >= 500 || !data?.error)) throw fail('error.request', { status: response.status });
       return data;
     }
 
@@ -224,7 +226,8 @@ window.__ModuleLoader__.load({
             const data = await fetchSnapshot(sessionId, scope, controller.signal);
             if (!controller.signal.aborted) setState({ key: cacheKey, data });
           } catch (error) {
-            if (!controller.signal.aborted) setState({ key: cacheKey, error: error.message });
+            if (!controller.signal.aborted) setState(prev => prev?.key === cacheKey && prev.data?.initialized && error.i18nKey !== 'error.ownerOnly'
+              ? { ...prev, stale: true } : { key: cacheKey, error });
           } finally {
             if (!controller.signal.aborted) timer = setTimeout(refresh, 15000);
           }
@@ -235,7 +238,7 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
         };
       }, [sessionId, scope]);
-      if (!sessionId) return { error: 'Open a Session to view Milestone.' };
+      if (!sessionId) return { error: { i18nKey: 'error.session' } };
       return state?.key === cacheKey ? state : { loading: true };
     }
 
@@ -246,15 +249,15 @@ window.__ModuleLoader__.load({
     }
 
 
-    function Chart(props) {
-      const data = props.data;
-      const t = props.t;
+    function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin }) {
       const options = axisOptions(data);
       const xOptions = options.x;
       const yOptions = options.y;
       const objectives = data.objectives || [];
 
-      const [mode, setMode] = React.useState('line');
+      const [branchFilter, setBranchFilter] = React.useState(null);
+      const onSelectRef = React.useRef(onSelect);
+      React.useEffect(() => { onSelectRef.current = onSelect; }, [onSelect]);
       const [lineX, setLineX] = React.useState(COMMIT_KEY);
       const [lineY, setLineY] = React.useState(yOptions[0]?.key ?? '');
       const scatterDefaults = pickScatterAxes(data.records || [], objectives, yOptions);
@@ -277,34 +280,28 @@ window.__ModuleLoader__.load({
       const xMeta = (isScatter ? yOptions : xOptions).find((option) => option.key === effectiveX);
       const yMeta = yOptions.find((option) => option.key === activeY);
       const byCommit = !isScatter && effectiveX === COMMIT_KEY;
-      const points = yMeta
+      const branches = [...new Set(records.map((record) => record.branch || ''))];
+      const filter = branches.includes(branchFilter) ? branchFilter : null;
+      const allPoints = yMeta
         ? (isScatter ? buildScatter(records, xMeta, yMeta) : buildSeries(records, xMeta, yMeta))
         : [];
+      const points = filter === null ? allPoints : allPoints.filter(({ record }) => (record.branch || '') === filter);
+      const selected = records.find((record) => record.record_id === selectedId);
+      const selectedPoint = selected && allPoints.find(({ record }) => record.record_id === selectedId);
+      const hiddenByFilter = selected && filter !== null && (selected.branch || '') !== filter;
       const sessionGroups = multiSession ? groupBySession(points) : [];
       const sessionColor = (id) =>
         SESSION_PALETTE[Math.max(0, sessionIds.indexOf(id)) % SESSION_PALETTE.length];
 
-      const branches = [];
-      for (const point of points) {
-        const branch = point.record?.branch || '';
-        if (!branches.includes(branch)) branches.push(branch);
-      }
       const branchColor = (branch) => BRANCH_PALETTE[Math.max(0, branches.indexOf(branch)) % BRANCH_PALETTE.length];
-      const links = isScatter
-        ? points.slice(1).map((point, index) => ({
-            from: index,
-            to: index + 1,
-            color: branchColor(point.record?.branch || ''),
-          }))
-        : [];
+      const links = isScatter ? scatterLinks(points, branchColor) : [];
+      const [themeRevision, setThemeRevision] = React.useState(0);
+      React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
-      const signature = [
-        mode,
-        effectiveX,
-        activeY,
-        multiSession ? 'multi' : 'single',
-        points.map((point) => `${point.x}:${point.y}:${point.record.record_id}`).join('|'),
-      ].join('#');
+      const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds,
+        points.map(({ x, y, record }) => [x, y, record.record_id, record.commit, record.session_id, record.branch, record.trust_level]),
+      ]);
+      const chartRef = React.useRef(null);
 
       const axisTitle = (meta) => {
         if (!meta) return '';
@@ -319,7 +316,7 @@ window.__ModuleLoader__.load({
         const computed = window.getComputedStyle(canvas);
         const token = (name, fallback) => computed.getPropertyValue(name).trim() || fallback;
         const labelColor = token('--dsw-alias-label-primary', '#8a8f98');
-        const gridColor = token('--dsw-alias-border-l1', 'rgba(127,127,127,0.25)');
+        const gridColor = token(skin === 'lab' ? '--dsw-alias-border-l2' : '--dsw-alias-border-l1', 'rgba(127,127,127,0.25)');
         const brandColor = token('--dsw-alias-brand-primary', '#247bbf');
         const warnColor = token('--dsw-alias-state-warn-primary', '#b8860b');
 
@@ -332,8 +329,9 @@ window.__ModuleLoader__.load({
             showLine: !isScatter,
             tension: 0.2,
             pointRadius: isScatter ? 3.6 : 3,
-            pointHoverRadius: 5,
-            pointBackgroundColor: verified.map((ok) => (ok ? color : 'rgba(0,0,0,0)')),
+            pointHoverRadius: 6,
+            pointHitRadius: 7,
+            pointBackgroundColor: verified.map((ok, i) => ok ? (isScatter ? branchColor(groupPoints[i].record.branch || '') : color) : 'transparent'),
             pointBorderColor: verified.map((ok) => (ok ? color : warnColor)),
             pointBorderWidth: verified.map((ok) => (ok ? 0 : 1.4)),
             labels: groupPoints.map((point) => point.x),
@@ -369,7 +367,12 @@ window.__ModuleLoader__.load({
             responsive: true,
             maintainAspectRatio: false,
             animation: false,
-            interaction: { mode: 'nearest', intersect: false },
+            interaction: { mode: 'nearest', intersect: true },
+            font: { family: skin === 'lab' ? 'ui-monospace, monospace' : computed.fontFamily },
+            onClick: (_event, hits, instance) => {
+              const hit = hits[0];
+              if (hit) onSelectRef.current?.(instance.data.datasets[hit.datasetIndex].data[hit.index].record.record_id);
+            },
             plugins: {
               legend: { display: false },
               milestoneTrajectory: { links },
@@ -407,14 +410,38 @@ window.__ModuleLoader__.load({
           },
           plugins: [trajectoryPlugin],
         });
-        return () => chart.destroy();
+        chartRef.current = chart;
+        return () => { chart.destroy(); chartRef.current = null; };
         // The signature covers every value the chart draws; helpers rebuilt on
         // each render must not become dependencies by identity.
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [signature]);
 
+      React.useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        for (const dataset of chart.data.datasets) {
+          dataset.pointRadius = dataset.data.map(({ record }) => record.record_id === selectedId ? 7 : (isScatter ? 3.6 : 3));
+          dataset.pointStyle = dataset.data.map(({ record }) => record.record_id === selectedId ? 'rectRot' : 'circle');
+        }
+        chart.update('none');
+      }, [signature, selectedId]);
+
+      const summaryRef = React.useRef(null);
+      React.useEffect(() => {
+        if (!selectedId || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+        const cue = summaryRef.current?.animate?.([{ opacity: 0.65 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+        return () => cue?.cancel();
+      }, [selectedId]);
+      const summary = selected && h('section', { ref: summaryRef, 'aria-label': t('chart.selection'), style: { ...styles.row, display: 'grid', gridTemplateColumns: '1fr', gap: 5 } },
+        h('strong', null, `${t('chart.selection')} · ${String(selected.commit || '—').slice(0, 12)}`),
+        selectedPoint ? h('div', null, `${axisTitle(xMeta)}: ${xMeta.source === 'time' ? new Date(selectedPoint.x).toLocaleString(t.language) : formatValue(selectedPoint.x)} · ${axisTitle(yMeta)}: ${formatValue(selectedPoint.y)}`)
+          : h('div', { role: 'status' }, t('chart.missingValues')),
+        h('div', null, [selected.trust_level, selected.isolation, selected.constraints_passed === false ? t('constraint.failed') : selected.constraints_passed === true ? t('chart.constraintsPassed') : null].filter(Boolean).join(' · ')),
+        hiddenByFilter && h('button', { type: 'button', style: styles.button, onClick: () => setBranchFilter(null) }, t('chart.revealBranch')),
+        h('button', { type: 'button', style: styles.button, onClick: () => onDetails?.(selectedId) }, t('chart.details')));
       if (yOptions.length === 0) {
-        return h('div', { style: styles.chart }, h('div', { style: styles.chartNote }, t('empty.metrics')));
+        return h('div', { style: styles.chart }, h('div', { style: styles.chartNote }, t('empty.metrics')), summary);
       }
 
       const select = (which, value, list, onChange) =>
@@ -435,28 +462,9 @@ window.__ModuleLoader__.load({
           ),
         );
 
-      const toggle = (id, label) =>
-        h(
-          'button',
-          {
-            key: id,
-            type: 'button',
-            style: styles.toggle(mode === id),
-            'aria-pressed': mode === id ? 'true' : 'false',
-            onClick: () => setMode(id),
-          },
-          label,
-        );
-
       const axisBar = h(
         'div',
         { style: styles.axisBar },
-        h(
-          'span',
-          { style: styles.toggleRow },
-          toggle('line', t('chart.line')),
-          toggle('scatter', t('chart.scatter')),
-        ),
         h(
           'span',
           { style: styles.axisField },
@@ -471,12 +479,8 @@ window.__ModuleLoader__.load({
         ),
       );
 
-      if (points.length === 0) {
-        return h('div', { style: styles.chart }, axisBar, h('div', { style: styles.chartNote }, t('empty.points')));
-      }
-
       const notes = [t('chart.points', { used: points.length, total: records.length }), t('chart.hollow')];
-      if (isScatter) notes.push(t('chart.trajectory'));
+      if (links.length) notes.push(t('chart.trajectory'));
       if (commitFallback) notes.push(t('chart.noCommitAxis'));
       if (multiSession) notes.push(t('scope.sessions', { count: sessionIds.length }));
       const sessionLegend = multiSession
@@ -494,17 +498,19 @@ window.__ModuleLoader__.load({
           )
         : null;
       const legend =
-        isScatter && branches.length > 1
+        branches.length > 1 || filter !== null
           ? h(
               'div',
               { style: styles.legendRow },
               h('span', null, t('chart.branchLegend')),
               ...branches.map((branch) =>
                 h(
-                  'span',
-                  { key: branch || 'none', style: styles.legendChip(branchColor(branch)) },
-                  h('span', { style: styles.legendDot(branchColor(branch)) }),
-                  branch || '—',
+                  'button',
+                  { key: branch, type: 'button', 'aria-pressed': branch === filter,
+                    style: { ...styles.button, ...styles.legendChip(branchColor(branch)), borderColor: branch === filter ? 'currentColor' : undefined },
+                    onClick: () => setBranchFilter(branch === filter ? null : branch) },
+                  isScatter && h('span', { style: styles.legendDot(branchColor(branch)) }),
+                  `${branch === filter ? '✓ ' : ''}${branch || '—'}`,
                 ),
               ),
             )
@@ -514,44 +520,20 @@ window.__ModuleLoader__.load({
         'div',
         { style: styles.chart },
         axisBar,
-        h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, style: styles.canvas })),
-        sessionLegend,
         legend,
+        points.length ? h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}`, style: styles.canvas }))
+          : h('div', { style: styles.chartNote }, t('empty.points')),
+        sessionLegend,
         h('div', { style: styles.chartNote }, notes.join(' · ')),
+        points.length > 0 && h('label', { style: styles.axisField }, t('chart.choosePoint'),
+          h('select', { style: styles.select, value: selectedPoint && !hiddenByFilter ? selectedId : '', onChange: (event) => onSelect?.(event.target.value) },
+            h('option', { value: '', disabled: true }, t('chart.choosePoint')),
+            points.map(({ record, y }, i) => h('option', { key: record.record_id, value: record.record_id }, `${i + 1}. ${String(record.commit || '—').slice(0, 7)} · ${formatValue(y)}`)))),
+        summary,
       );
     }
 
-    function RecordRow({ record, frontier, t }) {
-      const values = Object.entries(record.values || {})
-        .slice(0, 4)
-        .map(([name, value]) => `${name} ${formatValue(value)}`)
-        .join('  ');
-      return h(
-        'div',
-        { style: styles.row },
-        h(
-          'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
-          h(
-            'div',
-            { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
-            h('span', { style: styles.mono }, record.commit),
-            frontier ? h('span', { style: { fontSize: 10, opacity: 0.8 } }, 'Pareto') : null,
-            h('span', { style: { fontSize: 10, opacity: 0.6 } }, record.isolation || ''),
-          ),
-          h('div', { style: { ...styles.mono, overflowWrap: 'anywhere' } }, values),
-          record.hypothesis
-            ? h('div', { style: { opacity: 0.7, lineHeight: 1.4 } }, record.hypothesis.slice(0, 160))
-            : null,
-        ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },
-          h('span', { style: styles.badge(record.trust_level) }, record.trust_level),
-          record.constraints_passed === false
-            ? h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-state-error-primary, #c0392b)' } }, t('constraint.failed'))
-            : null,
-        ),
-      );
-    }
+    const Workspace = createWorkspace(React, Chart);
 
     const errorKeyFor = (code) =>
       ({
@@ -587,58 +569,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.empty }, t('empty.schema')),
         );
       }
-      const frontier = new Set(data.frontier || []);
-      const activeRuns = (data.active_runs || []).length;
-      return h(
-        'div',
-        { style: styles.root },
-        h(
-          'div',
-          { style: styles.header },
-          h('span', { style: styles.name }, data.project),
-          h('span', { style: styles.meta }, data.preset),
-          h('span', { style: { ...styles.mono, opacity: 0.6 } }, (data.head || '').slice(0, 7) || t('meta.commit')),
-        ),
-        h(
-          'div',
-          { style: styles.meta },
-          `${t('meta.baseline', { id: data.baseline_id || '—' })} · ` +
-            t('meta.records', { count: (data.records || []).length }) +
-            (activeRuns ? ` · ${t('meta.running', { count: activeRuns })}` : ''),
-        ),
-        h(
-          'div',
-          { style: styles.toggleRow },
-          h(
-            'button',
-            {
-              type: 'button',
-              style: styles.toggle(scope === 'repo'),
-              'aria-pressed': scope === 'repo' ? 'true' : 'false',
-              onClick: () => setScope('repo'),
-            },
-            t('scope.repo'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              style: styles.toggle(scope === 'session'),
-              'aria-pressed': scope === 'session' ? 'true' : 'false',
-              onClick: () => setScope('session'),
-            },
-            t('scope.session'),
-          ),
-        ),
-        h(Chart, { key: 'chart', data, t }),
-        ...(data.records || [])
-          .slice()
-          .reverse()
-          .map((record) => h(RecordRow, { key: record.record_id, record, t, frontier: frontier.has(record.record_id) })),
-        (data.records || []).length === 0
-          ? h('div', { style: styles.empty }, t('empty.records'))
-          : null,
-      );
+      return h(Workspace, { key: `${sessionId}:${scope}`, data, t, scope, setScope, stale: state.stale });
     }
 
     function Title() {

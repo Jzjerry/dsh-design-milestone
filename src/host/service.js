@@ -1162,6 +1162,7 @@ export function summarizeRecord(record, notes = [], metrics) {
     branch: finalized.commit.branch,
     committed_at: finalized.commit.committed_at,
     trust_level: finalized.provenance.trust_level,
+    warnings: finalized.provenance.warnings ?? [],
     isolation: finalized.run.isolation,
     sandbox_enforcement: finalized.run.sandbox_enforcement,
     constraints_passed: finalized.constraints_passed,
