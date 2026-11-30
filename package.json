@@ -36,6 +36,11 @@
     }
   },
   "scripts": {
-    "test": "node --test 'tests/*.test.js'"
+    "test": "node --test 'tests/*.test.js'",
+    "build:client": "node scripts/build-client.mjs"
+  },
+  "devDependencies": {
+    "chart.js": "^4.6.2",
+    "esbuild": "^0.28.2"
   }
 }
