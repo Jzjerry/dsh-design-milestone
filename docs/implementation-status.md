@@ -25,7 +25,8 @@
 | 测试 | `tests/*.test.js` | 30 个用例，覆盖核心逻辑与真实临时仓库集成，包含面板注册键及快照路由的回归测试 |
 | 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot?sessionId=` 走 DSH Connection，仅 Host 所有者可查询活动会话；已撤下旧公开路由 |
 | 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
-| 可视化曲线 | [client.js](../client.js) `Chart` | 纯 SVG，无图表依赖；X 轴可选记录顺序或任意指标，Y 轴选任意指标，缺失值的记录不落点 |
+| 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4 折线图；X 轴可选记录顺序或任意指标，Y 轴选任意指标，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
+| Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，供测试直接导入 |
 
 ## 2. 与计划的关键偏离
 
@@ -56,7 +57,7 @@
 - **面板集成修复**：在线重新启用 Bundle 后，旧路由返回 `404`，新路由对匿名请求返回 `401`；已认证浏览器能从活动的演示会话取得快照。实时 Slot 检查确认新的 tab 注册键。尚未验收在当前页面点开右栏后直接看到记录。
 - **自建仓库 LOC 自测**：在临时仓库中以 `code_stats` 预设跑通 baseline → 改动 → 评测：`total_loc` 77 → 83（新增 `src/extra.js`），改动受保护测试文件时记录为 `TAINTED`，恢复基线内容后回到 `VERIFIED`；同一 Session 的面板快照返回该项目与 3 条记录，未知 Session 返回 `SESSION_UNAVAILABLE`。
 - **本仓库已绑定 Milestone**：`code_stats` 预设，基线 `bl_a7233c84` 锚在 `7eeb069`；`total_loc=3831`、`code_files=23`、`max_file_loc=938`、`test_pass_rate=1`，隔离为 `clone` + 沙箱 `full`。此仓库只把 `scripts/milestone/eval.mjs` 列为受保护文件，`tests/**` 保持可编辑；`.dsh/milestone/` 本地存储已被 `.gitignore` 排除。
-- **可视化曲线**：右栏面板加入纯 SVG 折线图，X 轴可在「记录顺序」与任意指标间切换，Y 轴在任意指标间切换；实测切到 `Average file size` 后坐标轴刻度与标签随之更新，空值记录被跳过并在脚注写明 `2 / 2 条记录有这两个指标`。
+- **可视化曲线（Chart.js）**：面板改用打包进 `client.js` 的 Chart.js v4 折线图，X 轴可在「记录顺序」与任意指标间切换，Y 轴在任意指标间切换；实测 X 轴切到 `Total lines of code`、Y 轴切到 `Average file size` 后刻度与轴标题同步更新，悬停提示显示 commit、数值与可信等级，空值记录被跳过并在脚注写明 `N / M 条记录有这两个指标`。`chart.js` 与 `esbuild` 仅为开发依赖，安装后的 Bundle 仍无运行时依赖、无需构建。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
 
 ## 5. 下一步建议顺序
