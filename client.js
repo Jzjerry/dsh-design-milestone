@@ -5,10 +5,11 @@
 .ms-archive * { box-sizing:border-box; }
 .ms-archive button,.ms-archive input { font:inherit; color:inherit; background:transparent; border:1px solid var(--arc-line); border-radius:.4rem; min-width:0; padding:.38rem .55rem; }
 .ms-archive input { background:var(--ms-surface,var(--dsw-alias-bg-layer-1)); }
-.ms-archive input::placeholder { color:var(--ms-muted,var(--dsw-alias-label-secondary)); opacity:.85; }
+.ms-archive input::placeholder { color:var(--ms-muted,var(--dsw-alias-label-secondary)); opacity:1; }
 .ms-archive button { cursor:pointer; white-space:normal; overflow-wrap:anywhere; }
 .ms-archive button:disabled { opacity:.45; cursor:default; }
 .ms-archive :is(button,input):focus-visible { outline:2px solid var(--arc-accent); outline-offset:1px; }
+.ms-archive .arc-heading:focus-visible { outline-offset:-3px; }
 .ms-archive button:not(:disabled):hover { background:var(--ms-accent-soft,var(--dsw-alias-bg-layer-2,transparent)); }
 .ms-archive .arc-search,.ms-archive nav { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
 .ms-archive .arc-search input { flex:1 1 9rem; min-height:32px; }
