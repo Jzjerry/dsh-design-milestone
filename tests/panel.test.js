@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { registerPanelRoute } from '../src/host/panel.js';
 import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, niceScale, pickScatterAxes } from '../src/shared/chart-math.js';
-import { MESSAGES, normalizeLocale, translate } from '../src/shared/i18n.js';
+import { MESSAGES, hasMessage, normalizeLocale, translate } from '../src/shared/i18n.js';
 
 test('rightbar body and title use the tab implementation ID, not its kind', async () => {
   let bundle;
@@ -151,4 +151,18 @@ test('scatter axes prefer the objectives and avoid a degenerate pair', () => {
     { values: { max_file_loc: 950, test_pass_rate: 0.9, total_loc: 20, code_files: 3 } },
   ];
   assert.deepEqual(pickScatterAxes(varying, objectives, metrics), { x: 'max_file_loc', y: 'test_pass_rate' });
+});
+
+test('metric names and units ship in both languages', () => {
+  for (const name of ['total_loc', 'code_files', 'max_file_loc', 'test_pass_rate', 'avg_file_loc']) {
+    assert.ok(hasMessage('en', `metric.${name}`), `en metric.${name}`);
+    assert.ok(hasMessage('zh', `metric.${name}`), `zh metric.${name}`);
+  }
+  for (const unit of ['lines', 'files', 'ratio', 'lines/file']) {
+    assert.ok(hasMessage('zh', `unit.${unit}`), `zh unit.${unit}`);
+  }
+  assert.equal(translate('zh', 'metric.total_loc'), '总代码行数');
+  assert.equal(translate('en', 'metric.total_loc'), 'Total lines of code');
+  assert.equal(translate('zh', 'unit.lines'), '行');
+  assert.equal(hasMessage('zh', 'metric.unknown_metric'), false);
 });

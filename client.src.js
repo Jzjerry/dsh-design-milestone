@@ -1,6 +1,6 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
 import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, pickScatterAxes } from './src/shared/chart-math.js';
-import { translate } from './src/shared/i18n.js';
+import { hasMessage, translate } from './src/shared/i18n.js';
 
 ChartJS.register(...registerables);
 
@@ -36,7 +36,9 @@ window.__ModuleLoader__.load({
         sync();
         return stop;
       }, []);
-      return React.useCallback((key, params) => translate(localeId, key, params), [localeId]);
+      const t = React.useCallback((key, params) => translate(localeId, key, params), [localeId]);
+      t.language = localeId;
+      return t;
     }
 
     /**
@@ -44,6 +46,14 @@ window.__ModuleLoader__.load({
      * plugin pixel coordinates, so the arrows follow hover, resize and
      * axis-scale changes for free.
      */
+    /** Schema text is the fallback; a known metric uses the shipped label. */
+    function metricText(t, kind, option) {
+      if (!option) return '';
+      const key = `${kind}.${option.key}`;
+      if (hasMessage(t.language, key)) return t(key);
+      return kind === 'metric' ? (option.label || option.key) : option.unit || '';
+    }
+
     const trajectoryPlugin = {
       id: 'milestoneTrajectory',
       afterDatasetsDraw(chart) {
@@ -285,7 +295,12 @@ window.__ModuleLoader__.load({
         points.map((point) => `${point.x}:${point.y}:${point.record.record_id}`).join('|'),
       ].join('#');
 
-      const axisTitle = (meta) => (meta ? `${meta.label}${meta.unit ? ` (${meta.unit})` : ''}` : '');
+      const axisTitle = (meta) => {
+        if (!meta) return '';
+        const label = metricText(t, 'metric', meta);
+        const unit = metricText(t, 'unit', meta);
+        return unit ? `${label} (${unit})` : label;
+      };
 
       React.useEffect(() => {
         const canvas = canvasRef.current;
@@ -391,7 +406,11 @@ window.__ModuleLoader__.load({
             onChange: (event) => onChange(event.target.value),
           },
           list.map((option) =>
-            h('option', { key: option.key, value: option.key }, option.labelKey ? t(option.labelKey) : option.label),
+            h(
+              'option',
+              { key: option.key, value: option.key },
+              option.labelKey ? t(option.labelKey) : metricText(t, 'metric', option),
+            ),
           ),
         );
 
@@ -547,11 +566,6 @@ window.__ModuleLoader__.load({
           `${t('meta.baseline', { id: data.baseline_id || '—' })} · ` +
             t('meta.records', { count: (data.records || []).length }) +
             (activeRuns ? ` · ${t('meta.running', { count: activeRuns })}` : ''),
-        ),
-        h(
-          'div',
-          { style: styles.meta },
-          (data.objectives || []).map((objective) => `${objective.metric} ${objective.goal}`).join(' vs '),
         ),
         h(Chart, { key: 'chart', data, t }),
         ...(data.records || [])

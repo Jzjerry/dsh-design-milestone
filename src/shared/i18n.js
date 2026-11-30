@@ -39,6 +39,15 @@ export const MESSAGES = {
     'chart.branchLegend': 'branches',
     'chart.trajectory': 'arrows follow commit order',
     'constraint.failed': 'constraint failed',
+    'metric.total_loc': 'Total lines of code',
+    'metric.code_files': 'Tracked source files',
+    'metric.max_file_loc': 'Largest file',
+    'metric.test_pass_rate': 'Test pass rate',
+    'metric.avg_file_loc': 'Average file size',
+    'unit.lines': 'lines',
+    'unit.files': 'files',
+    'unit.ratio': 'ratio',
+    'unit.lines/file': 'lines/file',
   },
   zh: {
     loading: '正在加载 Milestone…',
@@ -69,6 +78,15 @@ export const MESSAGES = {
     'chart.branchLegend': '分支',
     'chart.trajectory': '箭头指向提交顺序',
     'constraint.failed': '约束未通过',
+    'metric.total_loc': '总代码行数',
+    'metric.code_files': '纳入统计的源文件数',
+    'metric.max_file_loc': '最大文件行数',
+    'metric.test_pass_rate': '测试通过率',
+    'metric.avg_file_loc': '平均文件行数',
+    'unit.lines': '行',
+    'unit.files': '个文件',
+    'unit.ratio': '比例',
+    'unit.lines/file': '行/文件',
   },
 };
 
@@ -80,6 +98,16 @@ export const MESSAGES = {
  */
 export function normalizeLocale(localeId) {
   return String(localeId || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+
+/**
+ * Whether the active language defines this key itself, without falling back.
+ *
+ * @param {string | undefined | null} localeId
+ * @param {string} key
+ */
+export function hasMessage(localeId, key) {
+  return Object.prototype.hasOwnProperty.call(MESSAGES[normalizeLocale(localeId)], key);
 }
 
 /**
