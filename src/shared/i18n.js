@@ -1,0 +1,97 @@
+/**
+ * Panel copy for both shipped languages.
+ *
+ * The panel reads the active language from the Client locale service, but the
+ * dictionaries live here so `node --test` can check that every key exists in
+ * both languages without a running page.
+ */
+
+export const LANGUAGES = ['en', 'zh'];
+
+/** @type {{ en: Record<string, string>, zh: Record<string, string> }} */
+export const MESSAGES = {
+  en: {
+    loading: 'Loading Milestone…',
+    'error.ownerOnly': 'Milestone is available only to the signed-in Host owner.',
+    'error.http': 'Could not load the Milestone panel (HTTP {status}).',
+    'error.request': 'Milestone request failed (HTTP {status}).',
+    'error.session': 'Open a Session to view Milestone.',
+    'error.notGitRepo': 'This Session is not inside a Git repository.',
+    'error.sessionGone': 'This Session is no longer active.',
+    'error.server': 'Milestone could not load this Session’s project.',
+    'error.code': '{code}: {message}',
+    'empty.schema': 'No schema in this repository yet. Ask the agent to run milestone_init_project with a preset.',
+    'empty.records': 'No records yet. Run milestone_run_eval after a change.',
+    'empty.metrics': 'This schema has no metric to plot.',
+    'empty.points': 'No record carries both of these metrics.',
+    'meta.baseline': 'baseline {id}',
+    'meta.records': '{count} records',
+    'meta.running': '{count} running',
+    'meta.commit': 'no commit',
+    'chart.line': 'Line',
+    'chart.scatter': 'Scatter',
+    'chart.x': 'X',
+    'chart.y': 'Y',
+    'chart.axis.commit': 'commit',
+    'chart.axis.commitTitle': 'Commit (short hash)',
+    'chart.points': '{used} / {total} records carry both metrics',
+    'chart.hollow': 'hollow points are not VERIFIED',
+    'chart.branchLegend': 'branches',
+    'chart.trajectory': 'arrows follow commit order',
+    'constraint.failed': 'constraint failed',
+  },
+  zh: {
+    loading: '正在加载 Milestone…',
+    'error.ownerOnly': 'Milestone 仅对已登录的 Host 所有者开放。',
+    'error.http': '无法加载 Milestone 面板（HTTP {status}）。',
+    'error.request': 'Milestone 请求失败（HTTP {status}）。',
+    'error.session': '打开一个 Session 后即可查看 Milestone。',
+    'error.notGitRepo': '这个 Session 不在 Git 仓库内。',
+    'error.sessionGone': '这个 Session 已不再活跃。',
+    'error.server': 'Milestone 无法加载这个 Session 的项目。',
+    'error.code': '{code}：{message}',
+    'empty.schema': '这个仓库还没有 schema。请让 Agent 用某个预设运行 milestone_init_project。',
+    'empty.records': '还没有记录。改动后运行 milestone_run_eval。',
+    'empty.metrics': '这张 schema 没有可绘制的指标。',
+    'empty.points': '没有同时具备这两个指标的记录。',
+    'meta.baseline': '基线 {id}',
+    'meta.records': '{count} 条记录',
+    'meta.running': '{count} 个运行中',
+    'meta.commit': '无提交',
+    'chart.line': '折线',
+    'chart.scatter': '散点',
+    'chart.x': 'X',
+    'chart.y': 'Y',
+    'chart.axis.commit': '提交',
+    'chart.axis.commitTitle': '提交（短 hash）',
+    'chart.points': '{used} / {total} 条记录有这两个指标',
+    'chart.hollow': '空心点为非 VERIFIED',
+    'chart.branchLegend': '分支',
+    'chart.trajectory': '箭头指向提交顺序',
+    'constraint.failed': '约束未通过',
+  },
+};
+
+/**
+ * Collapse any BCP 47 tag to one of the shipped languages.
+ *
+ * @param {string | undefined | null} localeId
+ * @returns {'en' | 'zh'}
+ */
+export function normalizeLocale(localeId) {
+  return String(localeId || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+
+/**
+ * Translate one key, substituting `{name}` placeholders.
+ *
+ * @param {string | undefined | null} localeId
+ * @param {string} key
+ * @param {Record<string, string | number>} [params]
+ */
+export function translate(localeId, key, params) {
+  const language = normalizeLocale(localeId);
+  const text = MESSAGES[language][key] ?? MESSAGES.en[key] ?? key;
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+}

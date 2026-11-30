@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { registerPanelRoute } from '../src/host/panel.js';
-import { COMMIT_KEY, axisOptions, buildSeries, formatTick, niceScale } from '../src/shared/chart-math.js';
+import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, niceScale, pickScatterAxes } from '../src/shared/chart-math.js';
+import { MESSAGES, normalizeLocale, translate } from '../src/shared/i18n.js';
 
 test('rightbar body and title use the tab implementation ID, not its kind', async () => {
   let bundle;
@@ -70,7 +71,7 @@ test('chart offers the commit axis on X only and every metric on both real axes'
   const options = axisOptions({ metrics: [{ name: 'total_loc', label: 'Total lines', unit: 'lines' }] });
   assert.deepEqual(options.x.map(option => option.key), [COMMIT_KEY, 'total_loc']);
   assert.deepEqual(options.y.map(option => option.key), ['total_loc']);
-  assert.equal(options.x[0].label, '提交');
+  assert.equal(options.x[0].labelKey, 'chart.axis.commit');
 });
 
 test('chart skips records missing an axis instead of guessing a value', () => {
@@ -106,4 +107,48 @@ test('chart scales cover every point on rounded tick bounds', () => {
   assert.ok(flat.min < 7 && flat.max > 7);
   assert.equal(formatTick(3831), '3.8k');
   assert.equal(formatTick(0.75), '0.75');
+});
+
+test('scatter keeps commit order, branch and only complete points', () => {
+  const records = [
+    { record_id: 'a', commit: 'aaa1111', branch: 'main', values: { total_loc: 10, test_pass_rate: 1 } },
+    { record_id: 'b', commit: 'bbb2222', branch: 'exp', values: { total_loc: 12 } },
+    { record_id: 'c', commit: 'ccc3333', branch: 'main', values: { total_loc: 15, test_pass_rate: 0.9 } },
+  ];
+  const points = buildScatter(records, 'total_loc', 'test_pass_rate');
+  assert.deepEqual(
+    points.map(point => [point.record.record_id, point.x, point.y, point.branch]),
+    [['a', 10, 1, 'main'], ['c', 15, 0.9, 'main']],
+  );
+});
+
+test('both languages define every key and translate placeholders', () => {
+  const english = Object.keys(MESSAGES.en).sort();
+  const chinese = Object.keys(MESSAGES.zh).sort();
+  assert.deepEqual(chinese, english);
+  assert.equal(translate('zh-CN', 'chart.scatter'), '散点');
+  assert.equal(translate('en-US', 'chart.scatter'), 'Scatter');
+  assert.equal(translate('zh', 'meta.records', { count: 3 }), '3 条记录');
+  assert.equal(translate('en', 'error.code', { code: 'X', message: 'boom' }), 'X: boom');
+  assert.equal(translate('fr', 'chart.line'), 'Line');
+  assert.equal(normalizeLocale('zh-Hant'), 'zh');
+  assert.equal(normalizeLocale(undefined), 'en');
+  assert.equal(translate('en', 'missing.key'), 'missing.key');
+});
+
+test('scatter axes prefer the objectives and avoid a degenerate pair', () => {
+  const metrics = [{ key: 'max_file_loc' }, { key: 'test_pass_rate' }, { key: 'total_loc' }, { key: 'code_files' }];
+  const objectives = [{ metric: 'max_file_loc' }, { metric: 'test_pass_rate' }];
+
+  const flat = [
+    { values: { max_file_loc: 938, test_pass_rate: 1, total_loc: 10, code_files: 2 } },
+    { values: { max_file_loc: 938, test_pass_rate: 1, total_loc: 20, code_files: 3 } },
+  ];
+  assert.deepEqual(pickScatterAxes(flat, objectives, metrics), { x: 'total_loc', y: 'code_files' });
+
+  const varying = [
+    { values: { max_file_loc: 900, test_pass_rate: 1, total_loc: 10, code_files: 2 } },
+    { values: { max_file_loc: 950, test_pass_rate: 0.9, total_loc: 20, code_files: 3 } },
+  ];
+  assert.deepEqual(pickScatterAxes(varying, objectives, metrics), { x: 'max_file_loc', y: 'test_pass_rate' });
 });

@@ -24,7 +24,7 @@ export function axisOptions(data) {
     label: metric.label || metric.name,
     unit: metric.unit || '',
   }));
-  return { x: [{ key: COMMIT_KEY, label: '提交', unit: '' }, ...metrics], y: metrics };
+  return { x: [{ key: COMMIT_KEY, labelKey: 'chart.axis.commit', unit: '' }, ...metrics], y: metrics };
 }
 
 function numeric(value) {
@@ -41,7 +41,7 @@ function numeric(value) {
  */
 export function buildSeries(records, xKey, yKey) {
   const points = [];
-  (records || []).forEach((record, index) => {
+  (records || []).forEach((record) => {
     const y = numeric(record?.values?.[yKey]);
     if (y === null) return;
     if (xKey === COMMIT_KEY) {
@@ -56,6 +56,59 @@ export function buildSeries(records, xKey, yKey) {
     points.sort((a, b) => a.x - b.x || String(a.record.commit).localeCompare(String(b.record.commit)));
   }
   return points;
+}
+
+/**
+ * Scatter points: only records that carry both metrics, kept in commit order
+ * so the arrows can follow the history.
+ *
+ * @param {readonly any[]} records
+ * @param {string} xKey
+ * @param {string} yKey
+ */
+export function buildScatter(records, xKey, yKey) {
+  const points = [];
+  (records || []).forEach((record) => {
+    const x = numeric(record?.values?.[xKey]);
+    const y = numeric(record?.values?.[yKey]);
+    if (x === null || y === null) return;
+    points.push({ x, y, record, branch: record?.branch || '' });
+  });
+  return points;
+}
+
+function distinctCount(records, key) {
+  const seen = new Set();
+  for (const record of records || []) {
+    const value = numeric(record?.values?.[key]);
+    if (value !== null) seen.add(value);
+  }
+  return seen.size;
+}
+
+/**
+ * Pick the two scatter axes. The schema objectives win while both of them
+ * actually vary across the loaded records; a degenerate pair (every record
+ * identical, as happens when the suite is always green) would draw a single
+ * dot, so the first varying metric pair takes over.
+ *
+ * @param {readonly any[]} records
+ * @param {readonly { metric: string }[]} objectives
+ * @param {readonly { key: string }[]} metrics
+ */
+export function pickScatterAxes(records, objectives, metrics) {
+  const varying = (keys) => keys.every((key) => distinctCount(records, key) >= 2);
+  const objectiveKeys = (objectives || []).map((objective) => objective.metric).filter(Boolean);
+  if (objectiveKeys.length >= 2 && varying(objectiveKeys.slice(0, 2))) {
+    return { x: objectiveKeys[0], y: objectiveKeys[1] };
+  }
+  const metricKeys = (metrics || []).map((metric) => metric.key);
+  for (let i = 0; i < metricKeys.length; i += 1) {
+    for (let j = i + 1; j < metricKeys.length; j += 1) {
+      if (varying([metricKeys[i], metricKeys[j]])) return { x: metricKeys[i], y: metricKeys[j] };
+    }
+  }
+  return { x: objectiveKeys[0] ?? metricKeys[0] ?? '', y: objectiveKeys[1] ?? metricKeys[1] ?? '' };
 }
 
 /** Round tick bounds so a line chart reads 0/20/40 rather than 3.7/18.2. */

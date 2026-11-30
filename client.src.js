@@ -1,5 +1,6 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
-import { COMMIT_KEY, axisOptions, buildSeries, formatTick } from './src/shared/chart-math.js';
+import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, pickScatterAxes } from './src/shared/chart-math.js';
+import { translate } from './src/shared/i18n.js';
 
 ChartJS.register(...registerables);
 
@@ -11,6 +12,79 @@ window.__ModuleLoader__.load({
 
     const KIND = 'milestone';
     const ID = '@local/dsh-milestone';
+
+    /** Branch colours stay stable: first seen wins the first slot. */
+    const BRANCH_PALETTE = ['#4c8bf5', '#e08c3b', '#3fa66a', '#b45fd0', '#c94f4f', '#3aa6b8'];
+
+    let localeService;
+
+    function activeLocale() {
+      try {
+        return localeService?.getLocale?.().active ?? 'en';
+      } catch {
+        return 'en';
+      }
+    }
+
+    /** Translate through the live locale, re-rendering when it changes. */
+    function useTranslator() {
+      const [localeId, setLocaleId] = React.useState(activeLocale);
+      React.useEffect(() => {
+        if (!localeService?.subscribe) return undefined;
+        const sync = () => setLocaleId(activeLocale());
+        const stop = localeService.subscribe(sync);
+        sync();
+        return stop;
+      }, []);
+      return React.useCallback((key, params) => translate(localeId, key, params), [localeId]);
+    }
+
+    /**
+     * Draw the commit-order arrows over a scatter plot. Chart.js hands the
+     * plugin pixel coordinates, so the arrows follow hover, resize and
+     * axis-scale changes for free.
+     */
+    const trajectoryPlugin = {
+      id: 'milestoneTrajectory',
+      afterDatasetsDraw(chart) {
+        const links = chart.options.plugins?.milestoneTrajectory?.links;
+        if (!links || links.length === 0) return;
+        const points = chart.getDatasetMeta(0)?.data ?? [];
+        const { ctx } = chart;
+        ctx.save();
+        ctx.lineWidth = 1.1;
+        ctx.lineCap = 'round';
+        for (const link of links) {
+          const from = points[link.from];
+          const to = points[link.to];
+          if (!from || !to) continue;
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          const length = Math.hypot(dx, dy);
+          if (length < 12) continue;
+          const ux = dx / length;
+          const uy = dy / length;
+          const startX = from.x + ux * 4;
+          const startY = from.y + uy * 4;
+          const endX = to.x - ux * 6;
+          const endY = to.y - uy * 6;
+          ctx.strokeStyle = link.color;
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+          const angle = Math.atan2(dy, dx);
+          ctx.fillStyle = link.color;
+          ctx.beginPath();
+          ctx.moveTo(endX, endY);
+          ctx.lineTo(endX - 5 * Math.cos(angle - 0.42), endY - 5 * Math.sin(angle - 0.42));
+          ctx.lineTo(endX - 5 * Math.cos(angle + 0.42), endY - 5 * Math.sin(angle + 0.42));
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      },
+    };
 
     const styles = {
       root: {
@@ -81,6 +155,30 @@ window.__ModuleLoader__.load({
         color: 'inherit',
       },
       chartNote: { opacity: 0.65, fontSize: 10 },
+      toggleRow: { display: 'flex', gap: 4, alignItems: 'center' },
+      toggle: (isActive) => ({
+        fontSize: 10,
+        padding: '2px 8px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.35))',
+        background: isActive ? 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.18))' : 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+        opacity: isActive ? 1 : 0.65,
+      }),
+      legendRow: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 10, opacity: 0.75 },
+      legendChip: (color) => ({
+        display: 'inline-flex',
+        gap: 4,
+        alignItems: 'center',
+      }),
+      legendDot: (color) => ({
+        width: 8,
+        height: 2,
+        borderRadius: 1,
+        background: color,
+        display: 'inline-block',
+      }),
       canvasWrap: { position: 'relative', height: 190, width: '100%' },
       canvas: { display: 'block', width: '100%', height: '100%' },
     };
@@ -91,14 +189,13 @@ window.__ModuleLoader__.load({
         credentials: 'same-origin',
         signal,
       });
-      if (response.status === 401 || response.status === 403) {
-        throw new Error('Milestone is available only to the signed-in Host owner.');
-      }
+      const fail = (key, params) => Object.assign(new Error(key), { i18nKey: key, i18nParams: params });
+      if (response.status === 401 || response.status === 403) throw fail('error.ownerOnly');
       if (!response.headers.get('content-type')?.includes('application/json')) {
-        throw new Error(`Could not load the Milestone panel (HTTP ${response.status}).`);
+        throw fail('error.http', { status: response.status });
       }
       const data = await response.json();
-      if (!response.ok && !data?.error) throw new Error(`Milestone request failed (HTTP ${response.status}).`);
+      if (!response.ok && !data?.error) throw fail('error.request', { status: response.status });
       return data;
     }
 
@@ -137,30 +234,62 @@ window.__ModuleLoader__.load({
 
     function Chart(props) {
       const data = props.data;
+      const t = props.t;
       const options = axisOptions(data);
-      const [xKey, setXKey] = React.useState(COMMIT_KEY);
-      const [yKey, setYKey] = React.useState(options.y[0]?.key ?? '');
-      const canvasRef = React.useRef(null);
-
       const xOptions = options.x;
       const yOptions = options.y;
-      const activeX = xOptions.some((option) => option.key === xKey) ? xKey : COMMIT_KEY;
-      const activeY = yOptions.some((option) => option.key === yKey) ? yKey : (yOptions[0]?.key ?? '');
-      const xMeta = xOptions.find((option) => option.key === activeX);
+      const objectives = data.objectives || [];
+
+      const [mode, setMode] = React.useState('line');
+      const [lineX, setLineX] = React.useState(COMMIT_KEY);
+      const [lineY, setLineY] = React.useState(yOptions[0]?.key ?? '');
+      const scatterDefaults = pickScatterAxes(data.records || [], objectives, yOptions);
+      const [scatterX, setScatterX] = React.useState(scatterDefaults.x);
+      const [scatterY, setScatterY] = React.useState(scatterDefaults.y);
+      const canvasRef = React.useRef(null);
+
+      const isScatter = mode === 'scatter';
+      const activeX = isScatter
+        ? (yOptions.some((option) => option.key === scatterX) ? scatterX : (yOptions[0]?.key ?? ''))
+        : (xOptions.some((option) => option.key === lineX) ? lineX : COMMIT_KEY);
+      const activeY = isScatter
+        ? (yOptions.some((option) => option.key === scatterY) ? scatterY : (yOptions[1]?.key ?? yOptions[0]?.key ?? ''))
+        : (yOptions.some((option) => option.key === lineY) ? lineY : (yOptions[0]?.key ?? ''));
+      const xMeta = (isScatter ? yOptions : xOptions).find((option) => option.key === activeX);
       const yMeta = yOptions.find((option) => option.key === activeY);
 
       const records = data.records || [];
-      const series = activeY ? buildSeries(records, activeX, activeY) : [];
-      const byCommit = activeX === COMMIT_KEY;
+      const byCommit = !isScatter && activeX === COMMIT_KEY;
+      const points = activeY
+        ? (isScatter ? buildScatter(records, activeX, activeY) : buildSeries(records, activeX, activeY))
+        : [];
+
+      const branches = [];
+      for (const point of points) {
+        const branch = point.record?.branch || '';
+        if (!branches.includes(branch)) branches.push(branch);
+      }
+      const branchColor = (branch) => BRANCH_PALETTE[Math.max(0, branches.indexOf(branch)) % BRANCH_PALETTE.length];
+      const links = isScatter
+        ? points.slice(1).map((point, index) => ({
+            from: index,
+            to: index + 1,
+            color: branchColor(point.record?.branch || ''),
+          }))
+        : [];
+
       const signature = [
+        mode,
         activeX,
         activeY,
-        series.map((point) => `${point.x}:${point.y}:${point.record.record_id}`).join('|'),
+        points.map((point) => `${point.x}:${point.y}:${point.record.record_id}`).join('|'),
       ].join('#');
+
+      const axisTitle = (meta) => (meta ? `${meta.label}${meta.unit ? ` (${meta.unit})` : ''}` : '');
 
       React.useEffect(() => {
         const canvas = canvasRef.current;
-        if (!canvas || series.length === 0) return undefined;
+        if (!canvas || points.length === 0) return undefined;
         const computed = window.getComputedStyle(canvas);
         const token = (name, fallback) => computed.getPropertyValue(name).trim() || fallback;
         const labelColor = token('--dsw-alias-label-primary', '#8a8f98');
@@ -168,25 +297,38 @@ window.__ModuleLoader__.load({
         const brandColor = token('--dsw-alias-brand-primary', '#247bbf');
         const warnColor = token('--dsw-alias-state-warn-primary', '#b8860b');
 
-        const verified = series.map((point) => point.record.trust_level === 'VERIFIED');
-        const chart = new ChartJS(canvas.getContext('2d'), {
-          type: 'line',
-          data: {
-            datasets: [
-              {
-                labels: series.map((point) => point.x),
-                data: series.map((point) => ({ x: point.x, y: point.y, record: point.record })),
-                borderColor: brandColor,
-                borderWidth: 1.6,
-                tension: 0.2,
-                pointRadius: 3,
-                pointHoverRadius: 4.5,
-                pointBackgroundColor: verified.map((ok) => (ok ? brandColor : 'rgba(0,0,0,0)')),
-                pointBorderColor: verified.map((ok) => (ok ? brandColor : warnColor)),
-                pointBorderWidth: verified.map((ok) => (ok ? 0 : 1.4)),
-              },
-            ],
+        const verified = points.map((point) => point.record.trust_level === 'VERIFIED');
+        const dataset = {
+          data: points.map((point) => ({ x: point.x, y: point.y, record: point.record })),
+          borderColor: brandColor,
+          borderWidth: isScatter ? 0 : 1.6,
+          showLine: !isScatter,
+          tension: 0.2,
+          pointRadius: isScatter ? 3.6 : 3,
+          pointHoverRadius: 5,
+          pointBackgroundColor: verified.map((ok) => (ok ? brandColor : 'rgba(0,0,0,0)')),
+          pointBorderColor: verified.map((ok) => (ok ? brandColor : warnColor)),
+          pointBorderWidth: verified.map((ok) => (ok ? 0 : 1.4)),
+        };
+        if (byCommit) dataset.labels = points.map((point) => point.x);
+
+        const linearAxis = (meta, extra = {}) => ({
+          type: 'linear',
+          ...extra,
+          title: { display: true, text: axisTitle(meta), color: labelColor, font: { size: 10 } },
+          ticks: {
+            color: labelColor,
+            font: { size: 9 },
+            maxTicksLimit: 6,
+            callback: (value) => formatTick(Number(value)),
           },
+          grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
+          border: { color: gridColor },
+        });
+
+        const chart = new ChartJS(canvas.getContext('2d'), {
+          type: isScatter ? 'scatter' : 'line',
+          data: { datasets: [dataset] },
           options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -194,9 +336,13 @@ window.__ModuleLoader__.load({
             interaction: { mode: 'nearest', intersect: false },
             plugins: {
               legend: { display: false },
+              milestoneTrajectory: { links },
               tooltip: {
                 callbacks: {
-                  title: (items) => String(items[0]?.raw?.record?.commit || '').slice(0, 12),
+                  title: (items) => {
+                    const record = items[0]?.raw?.record;
+                    return `${String(record?.commit || '').slice(0, 12)}${record?.branch ? ` · ${record.branch}` : ''}`;
+                  },
                   label: (item) => {
                     const record = item.raw?.record;
                     return `${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'}`;
@@ -208,7 +354,7 @@ window.__ModuleLoader__.load({
               x: byCommit
                 ? {
                     type: 'category',
-                    title: { display: true, text: '提交（短 hash）', color: labelColor, font: { size: 10 } },
+                    title: { display: true, text: t('chart.axis.commitTitle'), color: labelColor, font: { size: 10 } },
                     ticks: {
                       color: labelColor,
                       font: { size: 9, family: 'ui-monospace, Menlo, monospace' },
@@ -219,96 +365,106 @@ window.__ModuleLoader__.load({
                     grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
                     border: { color: gridColor },
                   }
-                : {
-                    type: 'linear',
-                    title: {
-                      display: true,
-                      text: xMeta ? `${xMeta.label}${xMeta.unit ? ` (${xMeta.unit})` : ''}` : '',
-                      color: labelColor,
-                      font: { size: 10 },
-                    },
-                    ticks: {
-                      color: labelColor,
-                      font: { size: 9 },
-                      maxTicksLimit: 6,
-                      callback: (value) => formatTick(Number(value)),
-                    },
-                    grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
-                    border: { color: gridColor },
-                  },
-              y: {
-                type: 'linear',
-                grace: '8%',
-                title: {
-                  display: true,
-                  text: yMeta ? `${yMeta.label}${yMeta.unit ? ` (${yMeta.unit})` : ''}` : '',
-                  color: labelColor,
-                  font: { size: 10 },
-                },
-                ticks: {
-                  color: labelColor,
-                  font: { size: 9 },
-                  maxTicksLimit: 5,
-                  callback: (value) => formatTick(Number(value)),
-                },
-                grid: { color: gridColor, tickColor: 'rgba(0,0,0,0)' },
-                border: { color: gridColor },
-              },
+                : linearAxis(xMeta, isScatter ? { grace: '10%' } : {}),
+              y: linearAxis(yMeta, { grace: '8%' }),
             },
           },
+          plugins: [trajectoryPlugin],
         });
         return () => chart.destroy();
-        // The signature covers every value the chart draws; the series array
-        // is rebuilt on each render and must not be a dependency by identity.
+        // The signature covers every value the chart draws; helpers rebuilt on
+        // each render must not become dependencies by identity.
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [signature]);
 
       if (yOptions.length === 0) {
-        return h('div', { style: styles.chart }, h('div', { style: styles.chartNote }, '这张 schema 没有可绘制的指标。'));
+        return h('div', { style: styles.chart }, h('div', { style: styles.chartNote }, t('empty.metrics')));
       }
 
       const select = (which, value, list, onChange) =>
         h(
           'select',
           {
-            'aria-label': which === 'x' ? '横轴指标' : '纵轴指标',
+            'aria-label': which === 'x' ? t('chart.x') : t('chart.y'),
             style: styles.select,
             value,
             onChange: (event) => onChange(event.target.value),
           },
-          list.map((option) => h('option', { key: option.key, value: option.key }, option.label)),
+          list.map((option) =>
+            h('option', { key: option.key, value: option.key }, option.labelKey ? t(option.labelKey) : option.label),
+          ),
+        );
+
+      const toggle = (id, label) =>
+        h(
+          'button',
+          {
+            key: id,
+            type: 'button',
+            style: styles.toggle(mode === id),
+            'aria-pressed': mode === id ? 'true' : 'false',
+            onClick: () => setMode(id),
+          },
+          label,
         );
 
       const axisBar = h(
         'div',
         { style: styles.axisBar },
-        h('span', { style: styles.axisField }, h('span', { style: styles.axisLabel }, 'X'), select('x', activeX, xOptions, setXKey)),
-        h('span', { style: styles.axisField }, h('span', { style: styles.axisLabel }, 'Y'), select('y', activeY, yOptions, setYKey)),
+        h(
+          'span',
+          { style: styles.toggleRow },
+          toggle('line', t('chart.line')),
+          toggle('scatter', t('chart.scatter')),
+        ),
+        h(
+          'span',
+          { style: styles.axisField },
+          h('span', { style: styles.axisLabel }, t('chart.x')),
+          select('x', activeX, isScatter ? yOptions : xOptions, isScatter ? setScatterX : setLineX),
+        ),
+        h(
+          'span',
+          { style: styles.axisField },
+          h('span', { style: styles.axisLabel }, t('chart.y')),
+          select('y', activeY, yOptions, isScatter ? setScatterY : setLineY),
+        ),
       );
 
-      if (series.length === 0) {
-        return h(
-          'div',
-          { style: styles.chart },
-          axisBar,
-          h('div', { style: styles.chartNote }, '没有同时具备这两个指标的记录。'),
-        );
+      if (points.length === 0) {
+        return h('div', { style: styles.chart }, axisBar, h('div', { style: styles.chartNote }, t('empty.points')));
       }
+
+      const notes = [t('chart.points', { used: points.length, total: records.length }), t('chart.hollow')];
+      if (isScatter) notes.push(t('chart.trajectory'));
+      const legend =
+        isScatter && branches.length > 1
+          ? h(
+              'div',
+              { style: styles.legendRow },
+              h('span', null, t('chart.branchLegend')),
+              ...branches.map((branch) =>
+                h(
+                  'span',
+                  { key: branch || 'none', style: styles.legendChip(branchColor(branch)) },
+                  h('span', { style: styles.legendDot(branchColor(branch)) }),
+                  branch || '—',
+                ),
+              ),
+            )
+          : null;
 
       return h(
         'div',
         { style: styles.chart },
         axisBar,
         h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, style: styles.canvas })),
-        h(
-          'div',
-          { style: styles.chartNote },
-          `${series.length} / ${records.length} 条记录有这两个指标 · 空心点为非 VERIFIED`,
-        ),
+        legend,
+        h('div', { style: styles.chartNote }, notes.join(' · ')),
       );
     }
 
-    function RecordRow({ record, frontier }) {
+    function RecordRow({ record, frontier, t }) {
       const values = Object.entries(record.values || {})
         .slice(0, 4)
         .map(([name, value]) => `${name} ${formatValue(value)}`)
@@ -334,38 +490,47 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 } },
           h('span', { style: styles.badge(record.trust_level) }, record.trust_level),
           record.constraints_passed === false
-            ? h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-state-error, #c0392b)' } }, 'constraint failed')
+            ? h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-state-error-primary, #c0392b)' } }, t('constraint.failed'))
             : null,
         ),
       );
     }
 
+    const errorKeyFor = (code) =>
+      ({
+        NOT_GIT_REPO: 'error.notGitRepo',
+        SESSION_UNAVAILABLE: 'error.sessionGone',
+      })[code] || null;
+
     function Panel(props) {
       const sessionId = props.sessionId;
+      const t = useTranslator();
       const state = useSnapshot(sessionId);
-      if (state.loading) return h('div', { style: styles.root }, h('div', { style: styles.empty }, 'Loading Milestone…'));
-      if (state.error) return h('div', { style: styles.root }, h('div', { style: styles.error }, state.error));
+      if (state.loading) return h('div', { style: styles.root }, h('div', { style: styles.empty }, t('loading')));
+      if (state.error) {
+        const message = state.error.i18nKey
+          ? t(state.error.i18nKey, state.error.i18nParams)
+          : state.error.message || String(state.error);
+        return h('div', { style: styles.root }, h('div', { style: styles.error }, message));
+      }
       const data = state.data || {};
       if (data.error) {
-        return h(
-          'div',
-          { style: styles.root },
-          h('div', { style: styles.error }, `${data.error.code}: ${data.error.message}`),
-        );
+        const key = errorKeyFor(data.error.code);
+        const message = key
+          ? t(key)
+          : t('error.code', { code: data.error.code, message: data.error.message || '' });
+        return h('div', { style: styles.root }, h('div', { style: styles.error }, message));
       }
       if (!data.initialized) {
         return h(
           'div',
           { style: styles.root },
           h('div', { style: styles.name }, 'Milestone'),
-          h(
-            'div',
-            { style: styles.empty },
-            'No schema in this repository yet. Ask the agent to run milestone_init_project with a preset.',
-          ),
+          h('div', { style: styles.empty }, t('empty.schema')),
         );
       }
       const frontier = new Set(data.frontier || []);
+      const activeRuns = (data.active_runs || []).length;
       return h(
         'div',
         { style: styles.root },
@@ -374,26 +539,27 @@ window.__ModuleLoader__.load({
           { style: styles.header },
           h('span', { style: styles.name }, data.project),
           h('span', { style: styles.meta }, data.preset),
-          h('span', { style: { ...styles.mono, opacity: 0.6 } }, (data.head || '').slice(0, 7) || 'no commit'),
+          h('span', { style: { ...styles.mono, opacity: 0.6 } }, (data.head || '').slice(0, 7) || t('meta.commit')),
         ),
         h(
           'div',
           { style: styles.meta },
-          `baseline ${data.baseline_id || '—'} · ${(data.records || []).length} records` +
-            ((data.active_runs || []).length ? ` · ${data.active_runs.length} running` : ''),
+          `${t('meta.baseline', { id: data.baseline_id || '—' })} · ` +
+            t('meta.records', { count: (data.records || []).length }) +
+            (activeRuns ? ` · ${t('meta.running', { count: activeRuns })}` : ''),
         ),
         h(
           'div',
           { style: styles.meta },
           (data.objectives || []).map((objective) => `${objective.metric} ${objective.goal}`).join(' vs '),
         ),
-        h(Chart, { key: 'chart', data }),
+        h(Chart, { key: 'chart', data, t }),
         ...(data.records || [])
           .slice()
           .reverse()
-          .map((record) => h(RecordRow, { key: record.record_id, record, frontier: frontier.has(record.record_id) })),
+          .map((record) => h(RecordRow, { key: record.record_id, record, t, frontier: frontier.has(record.record_id) })),
         (data.records || []).length === 0
-          ? h('div', { style: styles.empty }, 'No records yet. Run milestone_run_eval after a change.')
+          ? h('div', { style: styles.empty }, t('empty.records'))
           : null,
       );
     }
@@ -422,6 +588,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
       apply(ctx) {
+        localeService = ctx.locale ?? null;
         openPanel = () => {
           try {
             ctx.sidebarRight.openTab(KIND);
