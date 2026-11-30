@@ -9,6 +9,7 @@ import {
   ScatterController,
   Tooltip,
 } from 'chart.js';
+import zoomPlugin from 'chartjs-plugin-zoom';
 import { createPlot } from './src/shared/plot-view.js';
 import { createWorkspace } from './src/shared/workspace.js';
 import { emptyScope, fetchSnapshot, snapshotFailure } from './src/shared/snapshot-transport.js';
@@ -23,6 +24,7 @@ ChartJS.register(
   LogarithmicScale,
   CategoryScale,
   Tooltip,
+  zoomPlugin,
 );
 
 window.__ModuleLoader__.load({

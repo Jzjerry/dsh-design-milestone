@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "chart.js": "^4.6.2",
+    "chartjs-plugin-zoom": "^3.0.2",
     "esbuild": "^0.28.2"
   }
 }

@@ -1,4 +1,4 @@
-import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit, zoomRange } from './chart-math.js';
+import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
 import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
@@ -69,7 +69,6 @@ export function createPlot(React, ChartJS) {
     const [showBest, setShowBest] = React.useState(true);
     const [bySession, setBySession] = React.useState(false);
     const [zoomed, setZoomed] = React.useState(false);
-    const zoomRef = React.useRef({ x: null, y: null });
     const resetZoomRef = React.useRef(null);
     const canvasRef = React.useRef(null);
     const plotRef = React.useRef(null);
@@ -114,12 +113,6 @@ export function createPlot(React, ChartJS) {
     const corner = isScatter ? idealCorner(goalX, goalY) : null;
     const pathOrder = isScatter ? history : points.map((_, i) => i);
     const tail = history.slice(-5);
-    const axisKey = `${activeX}|${activeY}|${xLog}|${yLog}`;
-    const axisKeyRef = React.useRef(axisKey);
-    if (axisKeyRef.current !== axisKey) {
-      axisKeyRef.current = axisKey;
-      zoomRef.current = { x: null, y: null };
-    }
     const [themeRevision, setThemeRevision] = React.useState(0);
     React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
@@ -193,12 +186,20 @@ export function createPlot(React, ChartJS) {
         border: { display: skin !== 'lab', color: skin === 'paper' ? pal.ink : pal.grid },
       });
 
-      const zoomOf = (axis, log) => {
-        const range = zoomRef.current[axis];
-        return range && Number.isFinite(range.min) && Number.isFinite(range.max) && (!log || range.min > 0) ? range : null;
+      const axisLimits = (values, log) => {
+        const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v) && (!log || v > 0));
+        if (nums.length === 0) return null;
+        const min = Math.min(...nums);
+        const max = Math.max(...nums);
+        const span = max - min || Math.abs(max) * 0.1 || 1;
+        if (log) {
+          const factor = span > 0 ? Math.max(1.5, 1 + span / (max || 1)) : 1.5;
+          return { min: min / factor, max: max * factor, minRange: 0 };
+        }
+        return { min: min - span * 0.2, max: max + span * 0.2, minRange: span * 1e-4 };
       };
-      const xView = !byCommit ? zoomOf('x', xLog) : null;
-      const yView = zoomOf('y', yLog);
+      const xLimits = byCommit ? null : axisLimits(points.map(({ x }) => x), xLog);
+      const yLimits = axisLimits(points.map(({ y }) => y), yLog);
       const prior = previousPoints(points);
       const latestReading = latestIndex >= 0 ? points[latestIndex] : null;
       const bestReading = best.best >= 0 ? points[best.best] : null;
@@ -226,6 +227,20 @@ export function createPlot(React, ChartJS) {
               labels: {
                 best: !isScatter && bestReading ? `${tag[0]}${formatValue(bestReading.y)}` : '',
                 latest: latestReading ? `${tag[1]}${isScatter ? shortCommit(latestReading.record) : formatValue(latestReading.y)}` : '',
+              },
+            },
+            zoom: {
+              pan: { enabled: false },
+              // A commit-order axis is categorical: zoom only the value axis.
+              zoom: {
+                mode: byCommit ? 'y' : 'xy',
+                wheel: { enabled: true, speed: 0.08 },
+                pinch: { enabled: false },
+                onZoomComplete: ({ chart: instance }) => setZoomed(instance.isZoomedOrPanned?.() ?? true),
+              },
+              limits: {
+                ...(xLimits ? { x: xLimits } : {}),
+                ...(yLimits ? { y: yLimits } : {}),
               },
             },
             tooltip: {
@@ -267,15 +282,19 @@ export function createPlot(React, ChartJS) {
                   grid: { display: false },
                   border: { display: skin !== 'lab', color: skin === 'paper' ? pal.ink : pal.grid },
                 }
-              : { ...linearAxis(xMeta, xLog, isScatter ? { grace: '8%' } : {}), min: xView?.min, max: xView?.max, grid: { display: false } },
-            y: { ...linearAxis(yMeta, yLog, { grace: '10%' }), min: yView?.min, max: yView?.max, grid },
+              : { ...linearAxis(xMeta, xLog, isScatter ? { grace: '8%' } : {}), grid: { display: false } },
+            y: { ...linearAxis(yMeta, yLog, { grace: '10%' }), grid },
           },
         },
         plugins: [overlayPlugin],
       });
       chartRef.current = chart;
-      setZoomed(Boolean(zoomRef.current.x || zoomRef.current.y));
-      return () => { chart.destroy(); chartRef.current = null; };
+      resetZoomRef.current = () => {
+        try { chart.resetZoom(); } catch { /* no view to reset */ }
+        setZoomed(false);
+      };
+      setZoomed(false);
+      return () => { chart.destroy(); chartRef.current = null; resetZoomRef.current = null; };
       // The signature covers every value the chart draws.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [signature]);
@@ -290,69 +309,15 @@ export function createPlot(React, ChartJS) {
       if (p && markRef.current) { markRef.current.style.left = `${p.x}px`; markRef.current.style.top = `${p.y}px`; }
     }, [signature, selectedId]);
 
-    // Wheel zoom: the view lives in a ref so a data refresh keeps it.
+    // The zoom plugin owns the scale range; double-click returns to the data.
     React.useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return undefined;
-      const domainOf = (values, log) => {
-        const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v) && (!log || v > 0));
-        return nums.length ? { min: Math.min(...nums), max: Math.max(...nums) } : null;
-      };
-      const apply = () => {
-        const chart = chartRef.current;
-        if (!chart) return;
-        for (const axis of ['x', 'y']) {
-          const config = chart.options.scales?.[axis];
-          if (!config || (axis === 'x' && byCommit)) continue;
-          const range = zoomRef.current[axis];
-          config.min = range ? range.min : undefined;
-          config.max = range ? range.max : undefined;
-        }
-        chart.update('none');
-        setZoomed(Boolean(zoomRef.current.x || zoomRef.current.y));
-      };
-      const reset = (axis) => {
-        if (axis === 'x' || axis === 'y') zoomRef.current[axis] = null;
-        else zoomRef.current = { x: null, y: null };
-        apply();
-      };
-      resetZoomRef.current = reset;
-      const onWheel = (event) => {
-        const chart = chartRef.current;
-        if (!chart?.chartArea) return;
-        const { chartArea } = chart;
-        const rect = canvas.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const px = ((event.clientX - rect.left) / rect.width) * chart.width;
-        const py = ((event.clientY - rect.top) / rect.height) * chart.height;
-        if (px < chartArea.left - 6 || px > chartArea.right + 6 || py < chartArea.top - 6 || py > chartArea.bottom + 6) return;
-        event.preventDefault();
-        const factor = Math.min(2, Math.max(0.5, Math.exp(event.deltaY * 0.0012)));
-        const next = { ...zoomRef.current };
-        const xs = chart.scales?.x;
-        const ys = chart.scales?.y;
-        if (!byCommit && xs) {
-          const range = zoomRange(xs.min, xs.max, xs.getValueForPixel(px), factor, xLog, domainOf(points.map(({ x }) => x), xLog));
-          if (range) next.x = range;
-        }
-        if (ys) {
-          const range = zoomRange(ys.min, ys.max, ys.getValueForPixel(py), factor, yLog, domainOf(points.map(({ y }) => y), yLog));
-          if (range) next.y = range;
-        }
-        if (!next.x && !next.y) return;
-        zoomRef.current = next;
-        apply();
-      };
-      const onDouble = () => reset();
-      canvas.addEventListener('wheel', onWheel, { passive: false });
+      const onDouble = () => resetZoomRef.current?.();
       canvas.addEventListener('dblclick', onDouble);
-      return () => {
-        canvas.removeEventListener('wheel', onWheel);
-        canvas.removeEventListener('dblclick', onDouble);
-        resetZoomRef.current = null;
-      };
+      return () => canvas.removeEventListener('dblclick', onDouble);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [signature, byCommit, xLog, yLog]);
+    }, [signature]);
 
     const stopCue = React.useRef(null);
     React.useLayoutEffect(() => () => stopCue.current?.(), [motion, cue, selectedId, signature]);

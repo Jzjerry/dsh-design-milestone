@@ -246,38 +246,3 @@ export function formatTick(value) {
   if (abs >= 1) return value.toFixed(1);
   return value.toFixed(2);
 }
-
-/**
- * Zoom one axis around a pointer anchor.
- *
- * `factor` > 1 widens the range (wheel down), < 1 narrows it. Logarithmic axes
- * zoom in log space so equal wheel steps feel equal on either scale. `domain`
- * is the plotted data extent and bounds how far the view may travel.
- *
- * @param {number} min current scale minimum
- * @param {number} max current scale maximum
- * @param {number} anchor value under the pointer
- * @param {number} factor multiplicative range change
- * @param {boolean} [log] zoom in log10 space
- * @param {{ min: number, max: number } | null} [domain]
- * @returns {{ min: number, max: number } | null}
- */
-export function zoomRange(min, max, anchor, factor, log = false, domain = null) {
-  if (![min, max, anchor, factor].every((v) => Number.isFinite(v)) || factor <= 0) return null;
-  if (!(max > min)) return null;
-  if (log && (min <= 0 || anchor <= 0)) return null;
-  const t = (v) => (log ? Math.log(v) : v);
-  const unt = (v) => (log ? Math.exp(v) : v);
-  const clampedAnchor = Math.min(Math.max(anchor, min), max);
-  const tmin = t(min);
-  const tmax = t(max);
-  const ta = t(clampedAnchor);
-  const span = tmax - tmin;
-  const domainSpan = domain && Number.isFinite(domain.min) && Number.isFinite(domain.max) && domain.max > domain.min
-    && (!log || domain.min > 0) ? t(domain.max) - t(domain.min) : null;
-  const minSpan = (domainSpan ?? span) * 0.002;
-  const maxSpan = (domainSpan ?? span) * 15;
-  const nextSpan = Math.min(Math.max(span * factor, minSpan), maxSpan);
-  const ratio = nextSpan / span;
-  return { min: unt(ta - (ta - tmin) * ratio), max: unt(ta + (tmax - ta) * ratio) };
-}

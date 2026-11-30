@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axisOptions, zoomRange } from '../src/shared/chart-math.js';
+import { axisOptions } from '../src/shared/chart-math.js';
 import { overlayPlugin, withAlpha } from '../src/shared/plot-draw.js';
 import { formatValue, metricText } from '../src/shared/plot-view.js';
 import { translate } from '../src/shared/i18n.js';
@@ -85,31 +85,4 @@ test('overlayPlugin draws graticule, step envelope, 2D frontier and selection ma
       if (skin === 'lab') assert.ok(rects >= 2, 'lab draws CRT graticule frame and cursor box');
     }
   }
-});
-
-test('zoomRange narrows around the anchor and clamps an anchor outside the view', () => {
-  const inside = zoomRange(0, 100, 50, 0.5);
-  assert.deepEqual([inside.min, inside.max], [25, 75]);
-  const edge = zoomRange(0, 100, -40, 0.5);
-  assert.deepEqual([edge.min, edge.max], [0, 50], 'an off-view wheel point anchors at the edge');
-  assert.equal(zoomRange(0, 100, 50, 0), null, 'a non-positive factor is rejected');
-  assert.equal(zoomRange(10, 10, 10, 0.5), null, 'a collapsed range is rejected');
-});
-
-test('zoomRange zooms in log space and stays positive', () => {
-  const zoomed = zoomRange(1, 100, 10, 0.5, true);
-  assert.ok(zoomed.min > 1 && zoomed.min < 10, `log min ${zoomed.min}`);
-  assert.ok(zoomed.max > 10 && zoomed.max < 100, `log max ${zoomed.max}`);
-  assert.ok(Math.abs(Math.log10(zoomed.max / zoomed.min) - Math.log10(100 / 1) / 2) < 1e-9, 'the log span halves');
-  assert.equal(zoomRange(0, 100, 10, 0.5, true), null, 'a log axis must not include zero');
-});
-
-test('zoomRange bounds how far a view may travel from the data extent', () => {
-  const domain = { min: 0, max: 100 };
-  const wide = zoomRange(0, 100, 50, 100, false, domain);
-  assert.ok(Math.abs(wide.max - wide.min - 1500) < 1e-6, 'out-zoom caps at 15x the data span');
-  const tight = zoomRange(40, 60, 50, 1e-9, false, domain);
-  assert.ok(tight.max - tight.min >= 0.2 - 1e-9, 'in-zoom keeps at least the minimum span');
-  const unbounded = zoomRange(0, 100, 50, 2);
-  assert.equal(Math.round(unbounded.max - unbounded.min), 200);
 });
