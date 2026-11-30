@@ -5,7 +5,9 @@
  * while the Client bundle imports the very same module.
  */
 
-/** Pseudo axis: the record's commit, drawn as a category axis of short hashes. */
+import { withTelemetryTotals } from './telemetry-totals.js';
+
+/** Pseudo axis: the record's commit, drawn as evenly spaced categories. */
 export const COMMIT_KEY = '__commit__';
 
 /**
@@ -76,7 +78,7 @@ export function axisValue(record, axis) {
     return Number.isFinite(at) ? at : null;
   }
   if (axis.source === 'telemetry') {
-    const raw = numeric(record?.telemetry?.[axis.field]);
+    const raw = numeric((record?.cumulative_telemetry ?? record?.telemetry)?.[axis.field]);
     if (raw === null) return null;
     return axis.divisor ? raw / axis.divisor : raw;
   }
@@ -91,22 +93,23 @@ export function axisValue(record, axis) {
  * @param {string} xKey
  * @param {string} yKey
  */
-export function buildSeries(records, xAxis, yAxis) {
+function orderedPoints(records = [], xAxis, yAxis) {
+  // New Hosts include totals from before the visible window. On older Hosts,
+  // fold the available window before dropping records missing a plotted metric.
+  const samples = [xAxis, yAxis].some(axis => axis?.source === 'telemetry') &&
+    records.some(record => !record.cumulative_telemetry) ? withTelemetryTotals(records) : records;
   const points = [];
-  (records || []).forEach((record) => {
-    const y = axisValue(record, yAxis);
-    if (y === null) return;
-    if (xAxis?.key === COMMIT_KEY) {
-      points.push({ x: shortCommit(record), y, record });
-      return;
-    }
-    const x = axisValue(record, xAxis);
-    if (x === null) return;
-    points.push({ x, y, record });
+  records.forEach((record, order) => {
+    const y = axisValue(samples[order], yAxis);
+    const x = xAxis?.key === COMMIT_KEY ? shortCommit(record) : axisValue(samples[order], xAxis);
+    if (x !== null && y !== null) points.push({ x, y, record, order });
   });
-  if (xAxis?.key !== COMMIT_KEY) {
-    points.sort((a, b) => a.x - b.x || String(a.record.commit).localeCompare(String(b.record.commit)));
-  }
+  return points;
+}
+
+export function buildSeries(records, xAxis, yAxis) {
+  const points = orderedPoints(records || [], xAxis, yAxis);
+  if (xAxis?.key !== COMMIT_KEY) points.sort((a, b) => a.x - b.x || a.order - b.order);
   return points;
 }
 
@@ -135,14 +138,7 @@ export function groupBySession(points) {
 }
 
 export function buildScatter(records, xAxis, yAxis) {
-  const points = [];
-  (records || []).forEach((record) => {
-    const x = axisValue(record, xAxis);
-    const y = axisValue(record, yAxis);
-    if (x === null || y === null) return;
-    points.push({ x, y, record, branch: record?.branch || '' });
-  });
-  return points;
+  return orderedPoints(records || [], xAxis, yAxis).map(point => ({ ...point, branch: point.record?.branch || '' }));
 }
 
 function distinctCount(records, key) {

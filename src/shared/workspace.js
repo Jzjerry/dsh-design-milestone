@@ -37,7 +37,7 @@ export function createWorkspace(React, Chart) {
     return reduced;
   }
 
-  return function Workspace({ data, t, scope, setScope, stale }) {
+  return function Workspace({ data, t, scope, setScope, stale, loading, failure }) {
     const [view, setView] = React.useState('line');
     const [mode, setMode] = React.useState('line');
     const [selectedId, select] = React.useState(null);
@@ -79,18 +79,20 @@ export function createWorkspace(React, Chart) {
           ...motions.map(v => h('option', {key:v,value:v}, t('motion.'+v))))),
         h('small', {role:'status'}, reduced ? t('motion.reduced') : t('motion.hint.'+motion))),
       h('div', {className:'ms-meta'},
-        h('select', {value:scope, 'aria-label':t('ui.scope'), onChange:e=>setScope(e.target.value)},
+        h('select', {value:scope, 'aria-label':t('ui.scope'), onChange:e=>{select(null);setLocate(null);setScope(e.target.value);}},
           ...['repo','session'].map(s=>h('option',{key:s,value:s},t('scope.'+s)))),
         data.preset, h('code',null,data.head?.slice(0,7)||t('meta.commit')),
         h('span',null,t('meta.baseline',{id:data.baseline_id||'—'})), running>0 && h('span',null,t('meta.running',{count:running}))),
       stale && h('small',{role:'status'},t('ui.stale')),
+      data.partial_scope && h('small',{role:'status'},t(scope === 'session' ? 'scope.partial' : 'scope.partialRepo')),
       h('div',{className:'ms-nav',role:'group','aria-label':t('ui.views'), style:{'--ms-index':views.indexOf(view)}},
         h('span',{className:'ms-track','aria-hidden':true}), ...views.map(v=>h('button',{
-          type:'button',key:v,'aria-pressed':v===view,onClick:()=>navigate(v)},t('ui.'+v),v==='archive'?` · ${records.length}`:''))),
-      h('section',{hidden:view==='archive',className:'ms-pane',ref:chartPane,tabIndex:-1,'aria-label':t('ui.'+mode)},
+          type:'button',key:v,'aria-pressed':v===view,onClick:()=>navigate(v)},t('ui.'+v),v==='archive'&&!loading?` · ${records.length}`:''))),
+      (failure || loading || !records.length) && h('p',{role:failure ? 'alert' : 'status'},failure || t(loading ? 'loading' : scope==='session' ? 'empty.sessionRecords' : 'empty.records')),
+      h('section',{hidden:view==='archive'||loading||!records.length,className:'ms-pane',ref:chartPane,tabIndex:-1,'aria-label':t('ui.'+mode)},
         h(Chart,{data,t,mode,selectedId,onSelect,onDetails,skin,motion,cue})),
-      h('section',{hidden:view!=='archive',className:'ms-pane','aria-label':t('ui.archive')},
-        h(Archive,{records,frontier,t,selectedId,locate,onShowChart,skin,motion})),
+      h('section',{hidden:view!=='archive'||loading||!records.length,className:'ms-pane','aria-label':t('ui.archive')},
+        h(Archive,{key:scope,records,frontier,t,selectedId,locate,onShowChart,skin,motion})),
     );
   };
 }

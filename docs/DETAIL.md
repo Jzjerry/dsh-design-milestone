@@ -47,6 +47,8 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
 
 Open **Milestone → Appearance** to choose a reading style. **Brief** emphasizes the selected metric, **Signal desk** adds a crosshair and the difference from a comparable verified evaluation when available, and **Field notes** puts the hypothesis first. Selecting a point opens its summary; **View full record** locates its evaluation in the folded commit archive. Use **Show in chart** to return.
 
+**Whole repository** combines Sessions; **This Session** filters before the panel takes the latest 60 records. **Commit order** spaces distinct evaluated commits evenly, regardless of the elapsed time between them; choose **Commit time** for a clock-based axis. Arrows connect visible points in commit order, changing color when they pass from one Session to another. Turns, tokens and Session time accumulate within the selected scope: when a Session reappears, only its increase is added. Session time sums the observed Session durations, not the wall-clock span of overlapping Sessions. Missing measurements are not plotted as zero.
+
 Motion is saved separately from style. Choose **Off** for instant navigation, **Light** for selection feedback, or **Vivid** for animated navigation and record reveals. **System default** uses vivid motion unless the system requests reduced motion. Reduced motion takes precedence over all settings.
 
 ## Limitations

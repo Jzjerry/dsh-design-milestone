@@ -96,7 +96,7 @@ export function createToolDefinitions(service, meta) {
               asyncWorktree: args.async_worktree === true,
               timeoutSec: typeof args.timeout_sec === 'number' ? args.timeout_sec : undefined,
             },
-            { agent: exec.agent, sessionId: exec.agent?.id, signal: exec.signal },
+            { agent: exec.agent, signal: exec.signal },
           );
         } catch (error) {
           throw new Error(`[${describeFailure(error).code}] ${describeFailure(error).message}`);

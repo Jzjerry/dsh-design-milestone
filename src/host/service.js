@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { ErrorCode, MilestoneError, fail } from '../shared/errors.js';
-import { paretoFrontier } from '../shared/pareto.js';
+import { rankRecords } from '../shared/pareto.js';
+import { withTelemetryTotals } from '../shared/telemetry-totals.js';
 import { coerceValue, readArtifact, runExtractor } from './extract.js';
 import { compileExpression, evaluateExpression } from './formula.js';
 import { canonicalJson, isContained, resolveInside, sha256, shortHash, truncate, writeFileAtomic } from './fsutil.js';
@@ -312,9 +313,10 @@ export class MilestoneService {
    * extract deterministically, then append one immutable record.
    *
    * @param {{ hypothesis: string, commitMessage?: string, commitPaths?: string[], asyncWorktree?: boolean, timeoutSec?: number }} args
-   * @param {{ agent: unknown, sessionId?: string, signal?: AbortSignal }} options
+   * @param {{ agent: { id: string }, signal?: AbortSignal }} options
    */
-  async runEval(args, { agent, sessionId, signal }) {
+  async runEval(args, { agent, signal }) {
+    const sessionId = agent.id;
     const hypothesis = typeof args.hypothesis === 'string' ? args.hypothesis.trim() : '';
     if (hypothesis.length < 8) {
       fail(ErrorCode.INVALID_ARGUMENT, 'hypothesis is required and must describe the design change');
@@ -610,67 +612,42 @@ export class MilestoneService {
     if (!schema) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
     const catalog = metricCatalog(schema);
     const objectives = normalizeObjectives(args.objectives, catalog);
-    const includeTainted = args.includeTainted === true;
-    const ignoreConstraints = args.ignoreConstraints === true;
-
-    /** @type {Record<string, any>[]} */
-    const candidates = [];
-    /** @type {{ record_id: string, reason: string }[]} */
-    const excluded = [];
-    for (const record of index.records.values()) {
-      const trust = record.provenance?.trust_level;
-      if (!includeTainted && trust !== 'VERIFIED' && trust !== 'ARTIFACT') {
-        excluded.push({ record_id: record.record_id, reason: `TRUST_${trust ?? 'UNKNOWN'}` });
-        continue;
-      }
-      if (!ignoreConstraints && record.constraints_passed !== true) {
-        excluded.push({ record_id: record.record_id, reason: 'HARD_CONSTRAINT_FAILED' });
-        continue;
-      }
-      candidates.push({ id: record.record_id, values: allValues(record) });
-    }
-
-    const result = paretoFrontier(candidates, objectives);
-    const byId = new Map([...index.records.values()].map((record) => [record.record_id, record]));
+    const records = [...index.records.values()].map(record => summarizeRecord(record));
+    const result = rankRecords(records, objectives, args);
+    const byId = new Map(records.map(record => [record.record_id, record]));
     return {
       project: schema.project_name,
       objectives,
       baseline_id: index.baseline?.baseline_id ?? null,
-      considered: candidates.length,
-      frontier: result.frontier.map((id) => summarizeRecord(byId.get(id))),
-      dominated_count: result.dominated.length,
-      excluded: [...excluded, ...result.excluded.map((entry) => ({ record_id: entry.id, reason: entry.reason }))],
+      ...result,
+      frontier: result.frontier.map(id => byId.get(id)),
       note: 'Hard-constraint failures and tainted records stay out of the frontier by default.',
     };
   }
 
   /**
-   * Bounded read model for the panel: project, trust-filtered history and the
-   * current frontier. Exposes nothing the Agent tools could not already read.
+   * Resolve ownership before computing session telemetry and the scoped frontier.
+   * Bound the displayed history after cumulative telemetry has seen every record.
    *
-   * @param {{ agent: unknown }} input
+   * @param {{ agent: { id: string }, scope?: 'repo' | 'session' }} input
    */
   async panelSnapshot({ agent, scope = 'repo' }) {
     const { git, index, schema } = await this.projectState(agent);
     if (!schema) {
-      return { ok: true, initialized: false, repo: git.root, records: [], frontier: [], sessions: [] };
+      return { ok: true, initialized: false, scope, repo: git.root, records: [], frontier: [], sessions: [] };
     }
     const notes = index.annotations;
     const currentSessionId = agent?.id ?? null;
     const timelines = new Map();
-    const records = [];
-    for (const record of [...index.records.values()].sort((a, b) =>
-      String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)),
-    )) {
-      const summary = summarizeRecord(record, notes.get(record.record_id) ?? []);
-      records.push(summary);
-    }
-    const inScope = scope === 'repo' ? records : records.filter((record) => record.session_id === currentSessionId);
-    const bounded = inScope.slice(-60);
+    const inScope = owner => scope === 'repo' || (Boolean(currentSessionId) && owner === currentSessionId);
+    const history = [...index.records.values()]
+      .filter(record => inScope(record.run?.trigger?.session_id))
+      .sort((a, b) => String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)))
+      .map(record => summarizeRecord(record, notes.get(record.record_id) ?? []));
     const backfilled = [];
-    for (const record of bounded) {
+    for (const record of history) {
       const sessionId = record.session_id;
-      if (!sessionId) {
+      if (!sessionId || (Number.isFinite(record.telemetry?.turns) && Number.isFinite(record.telemetry?.tokens))) {
         backfilled.push(record);
         continue;
       }
@@ -679,8 +656,10 @@ export class MilestoneService {
       }
       backfilled.push(this.withSessionTelemetry(record, timelines.get(sessionId)));
     }
-    const sessions = this.describeSessions(backfilled);
-    const pareto = await this.queryPareto({}, { agent });
+    const records = withTelemetryTotals(backfilled).slice(-60);
+    const sessions = this.describeSessions(records);
+    const objectives = normalizeObjectives(undefined, metricCatalog(schema));
+    const pareto = rankRecords(history, objectives);
     return {
       ok: true,
       initialized: true,
@@ -691,15 +670,15 @@ export class MilestoneService {
       head: await this.headOrNull(git),
       metrics: Object.values(metricCatalog(schema)),
       protected_files: schema.eval_pipeline.protected_files,
-      records: backfilled,
+      records,
       scope,
       sessions,
-      frontier: pareto.frontier.map((record) => record.record_id),
-      objectives: pareto.objectives,
+      frontier: pareto.frontier,
+      objectives,
       excluded: pareto.excluded.slice(0, 20),
       active_runs: [...index.runs.values()]
-        .filter((run) => run.status === 'running')
-        .map((run) => ({ run_id: run.run_id, started_at: run.started_at })),
+        .filter(run => run.status === 'running' && inScope(run.session_id))
+        .map(run => ({ run_id: run.run_id, started_at: run.started_at, session_id: run.session_id ?? null })),
     };
   }
 

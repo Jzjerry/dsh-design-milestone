@@ -1,7 +1,8 @@
 import { Chart as ChartJS, registerables } from 'chart.js';
-import { COMMIT_KEY, TIME_KEY, axisOptions, buildScatter, buildSeries, formatTick, groupBySession, pickScatterAxes } from './src/shared/chart-math.js';
-import { comparableDelta, cueDuration, observeChartTheme, scatterLinks } from './src/shared/chart-presentation.js';
+import { COMMIT_KEY, axisOptions, buildScatter, buildSeries, formatTick, groupBySession, pickScatterAxes } from './src/shared/chart-math.js';
+import { commitColumns, comparableDelta, cueDuration, observeChartTheme, sessionColor, trajectoryLinks } from './src/shared/chart-presentation.js';
 import { createWorkspace } from './src/shared/workspace.js';
+import { emptyScope, fetchSnapshot, snapshotFailure } from './src/shared/snapshot-transport.js';
 import { hasMessage, translate } from './src/shared/i18n.js';
 
 ChartJS.register(...registerables);
@@ -14,10 +15,6 @@ window.__ModuleLoader__.load({
 
     const KIND = 'milestone';
     const ID = '@local/dsh-milestone';
-
-    /** Branch colours stay stable: first seen wins the first slot. */
-    const BRANCH_PALETTE = ['#4c8bf5', '#e08c3b', '#3fa66a', '#b45fd0', '#c94f4f', '#3aa6b8'];
-    const SESSION_PALETTE = BRANCH_PALETTE;
 
     let localeService;
 
@@ -44,11 +41,6 @@ window.__ModuleLoader__.load({
       return t;
     }
 
-    /**
-     * Draw the commit-order arrows over a scatter plot. Chart.js hands the
-     * plugin pixel coordinates, so the arrows follow hover, resize and
-     * axis-scale changes for free.
-     */
     /** Schema text is the fallback; a known metric uses the shipped label. */
     function metricText(t, kind, option) {
       if (!option) return '';
@@ -60,7 +52,7 @@ window.__ModuleLoader__.load({
 
     const trajectoryPlugin = {
       id: 'milestoneTrajectory',
-      afterDatasetsDraw(chart) {
+      beforeDatasetsDraw(chart) {
         const links = chart.options.plugins?.milestoneTrajectory?.links;
         if (!links || links.length === 0) return;
         const points = chart.getDatasetMeta(0)?.data ?? [];
@@ -71,28 +63,34 @@ window.__ModuleLoader__.load({
         for (const link of links) {
           const from = points[link.from];
           const to = points[link.to];
-          if (!from || !to) continue;
+          if (!from || !to || from.skip || to.skip) continue;
           const dx = to.x - from.x;
           const dy = to.y - from.y;
           const length = Math.hypot(dx, dy);
-          if (length < 12) continue;
+          if (!Number.isFinite(length) || length === 0) continue;
           const ux = dx / length;
           const uy = dy / length;
-          const startX = from.x + ux * 4;
-          const startY = from.y + uy * 4;
-          const endX = to.x - ux * 6;
-          const endY = to.y - uy * 6;
-          ctx.strokeStyle = link.color;
+          const padFrom = Math.min(from.options.radius + 1, length / 4);
+          const padTo = Math.min(to.options.radius + 1, length / 4);
+          const startX = from.x + ux * padFrom;
+          const startY = from.y + uy * padFrom;
+          const endX = to.x - ux * padTo;
+          const endY = to.y - uy * padTo;
+          const head = Math.min(5, length / 4);
+          const gradient = ctx.createLinearGradient(startX, startY, endX, endY);
+          gradient.addColorStop(0, link.fromColor);
+          gradient.addColorStop(1, link.toColor);
+          ctx.strokeStyle = gradient;
           ctx.beginPath();
           ctx.moveTo(startX, startY);
           ctx.lineTo(endX, endY);
           ctx.stroke();
           const angle = Math.atan2(dy, dx);
-          ctx.fillStyle = link.color;
+          ctx.fillStyle = link.toColor;
           ctx.beginPath();
           ctx.moveTo(endX, endY);
-          ctx.lineTo(endX - 5 * Math.cos(angle - 0.42), endY - 5 * Math.sin(angle - 0.42));
-          ctx.lineTo(endX - 5 * Math.cos(angle + 0.42), endY - 5 * Math.sin(angle + 0.42));
+          ctx.lineTo(endX - head * Math.cos(angle - 0.42), endY - head * Math.sin(angle - 0.42));
+          ctx.lineTo(endX - head * Math.cos(angle + 0.42), endY - head * Math.sin(angle + 0.42));
           ctx.closePath();
           ctx.fill();
         }
@@ -197,23 +195,6 @@ window.__ModuleLoader__.load({
       canvas: { display: 'block', width: '100%', height: '100%' },
     };
 
-    async function fetchSnapshot(sessionId, scope, signal) {
-      const query = `sessionId=${encodeURIComponent(sessionId)}${scope === 'repo' ? '&scope=repo' : ''}`;
-      const response = await fetch(`api/milestone/snapshot?${query}`, {
-        headers: { accept: 'application/json' },
-        credentials: 'same-origin',
-        signal,
-      });
-      const fail = (key, params) => Object.assign(new Error(key), { i18nKey: key, i18nParams: params });
-      if (response.status === 401 || response.status === 403) throw fail('error.ownerOnly');
-      if (!response.headers.get('content-type')?.includes('application/json')) {
-        throw fail('error.http', { status: response.status });
-      }
-      const data = await response.json();
-      if (!response.ok && (response.status >= 500 || !data?.error)) throw fail('error.request', { status: response.status });
-      return data;
-    }
-
     function useSnapshot(sessionId, scope) {
       const [state, setState] = React.useState(null);
       const cacheKey = `${sessionId}#${scope}`;
@@ -224,10 +205,9 @@ window.__ModuleLoader__.load({
         async function refresh() {
           try {
             const data = await fetchSnapshot(sessionId, scope, controller.signal);
-            if (!controller.signal.aborted) setState({ key: cacheKey, data });
+            if (!controller.signal.aborted) setState({ key: cacheKey, sessionId, data });
           } catch (error) {
-            if (!controller.signal.aborted) setState(prev => prev?.key === cacheKey && prev.data?.initialized && error.i18nKey !== 'error.ownerOnly'
-              ? { ...prev, stale: true } : { key: cacheKey, error });
+            if (!controller.signal.aborted) setState(prev => snapshotFailure(prev, cacheKey, sessionId, scope, error));
           } finally {
             if (!controller.signal.aborted) timer = setTimeout(refresh, 15000);
           }
@@ -239,7 +219,9 @@ window.__ModuleLoader__.load({
         };
       }, [sessionId, scope]);
       if (!sessionId) return { error: { i18nKey: 'error.session' } };
-      return state?.key === cacheKey ? state : { loading: true };
+      if (state?.key === cacheKey) return state;
+      return state?.sessionId === sessionId && state.data?.initialized
+        ? { loading: true, data: emptyScope(state.data, scope) } : { loading: true };
     }
 
     function formatValue(value) {
@@ -285,12 +267,10 @@ window.__ModuleLoader__.load({
         : (yOptions.some((option) => option.key === lineY) ? lineY : (yOptions[0]?.key ?? ''));
       const records = data.records || [];
       const sessionIds = [...new Set(records.map((record) => record.session_id || ''))];
-      const multiSession = !isScatter && sessionIds.length > 1;
-      const commitFallback = !isScatter && multiSession && activeX === COMMIT_KEY;
-      const effectiveX = commitFallback ? TIME_KEY : activeX;
-      const xMeta = (isScatter ? yOptions : xOptions).find((option) => option.key === effectiveX);
+      const multiSession = sessionIds.length > 1;
+      const xMeta = (isScatter ? yOptions : xOptions).find((option) => option.key === activeX);
       const yMeta = yOptions.find((option) => option.key === activeY);
-      const byCommit = !isScatter && effectiveX === COMMIT_KEY;
+      const byCommit = !isScatter && activeX === COMMIT_KEY;
       const branches = [...new Set(records.map((record) => record.branch || ''))];
       const filter = branches.includes(branchFilter) ? branchFilter : null;
       const allPoints = yMeta
@@ -301,16 +281,13 @@ window.__ModuleLoader__.load({
       const selectedPoint = selected && allPoints.find(({ record }) => record.record_id === selectedId);
       const hiddenByFilter = selected && filter !== null && (selected.branch || '') !== filter;
       const sessionGroups = multiSession ? groupBySession(points) : [];
-      const sessionColor = (id) =>
-        SESSION_PALETTE[Math.max(0, sessionIds.indexOf(id)) % SESSION_PALETTE.length];
-
-      const branchColor = (branch) => BRANCH_PALETTE[Math.max(0, branches.indexOf(branch)) % BRANCH_PALETTE.length];
-      const links = isScatter ? scatterLinks(points, branchColor) : [];
+      const links = trajectoryLinks(points);
+      const columns = byCommit ? commitColumns(points) : null;
       const [themeRevision, setThemeRevision] = React.useState(0);
       React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
       const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds,
-        points.map(({ x, y, record }) => [x, y, record.record_id, record.commit, record.session_id, record.branch, record.trust_level]),
+        points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level]),
       ]);
       const chartRef = React.useRef(null);
       const pointRef = React.useRef(null);
@@ -332,29 +309,18 @@ window.__ModuleLoader__.load({
         const token = (name, fallback) => computed.getPropertyValue(name).trim() || fallback;
         const labelColor = token('--dsw-alias-label-primary', '#8a8f98');
         const gridColor = token(skin === 'lab' ? '--dsw-alias-border-l2' : '--dsw-alias-border-l1', 'rgba(127,127,127,0.25)');
-        const brandColor = token('--dsw-alias-brand-primary', '#247bbf');
-        const warnColor = token('--dsw-alias-state-warn-primary', '#b8860b');
-
-        const makeDataset = (groupPoints, color) => {
-          const verified = groupPoints.map((point) => point.record.trust_level === 'VERIFIED');
-          return {
-            data: groupPoints.map((point) => ({ x: point.x, y: point.y, record: point.record })),
-            borderColor: color,
-            borderWidth: isScatter ? 0 : 1.6,
-            showLine: !isScatter,
-            tension: 0.2,
-            pointRadius: isScatter ? 3.6 : 3,
-            pointHoverRadius: 6,
-            pointHitRadius: 7,
-            pointBackgroundColor: verified.map((ok, i) => ok ? (isScatter ? branchColor(groupPoints[i].record.branch || '') : color) : 'transparent'),
-            pointBorderColor: verified.map((ok) => (ok ? color : warnColor)),
-            pointBorderWidth: verified.map((ok) => (ok ? 0 : 1.4)),
-            labels: groupPoints.map((point) => point.x),
-          };
-        };
-        const datasets = multiSession
-          ? sessionGroups.map((group) => makeDataset(group.points, sessionColor(group.sessionId)))
-          : [makeDataset(points, brandColor)];
+        const colors = points.map(({ record }) => sessionColor(record.session_id));
+        const datasets = [{
+          data: points.map(({x, y, record}, i) => ({ x: columns ? columns.labels[columns.positions[i]] : x, y, record })),
+          // The trajectory plugin draws the only path, in history order rather than X order.
+          showLine: false,
+          pointRadius: isScatter ? 3.6 : 3,
+          pointHoverRadius: 6,
+          pointHitRadius: 7,
+          pointBackgroundColor: points.map(({ record }, i) => record.trust_level === 'VERIFIED' ? colors[i] : 'transparent'),
+          pointBorderColor: colors,
+          pointBorderWidth: points.map(({ record }) => record.trust_level === 'VERIFIED' ? 0 : 1.4),
+        }];
 
         const clock = (ms) => {
           const at = new Date(Number(ms));
@@ -378,7 +344,7 @@ window.__ModuleLoader__.load({
         pointRef.current = null;
         const chart = new ChartJS(canvas.getContext('2d'), {
           type: isScatter ? 'scatter' : 'line',
-          data: { datasets },
+          data: { labels: columns?.labels, datasets },
           options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -400,7 +366,7 @@ window.__ModuleLoader__.load({
                   },
                   label: (item) => {
                     const record = item.raw?.record;
-                    return `${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'}`;
+                    return `${formatValue(item.raw?.y)} · ${record?.trust_level || 'unknown'} · Session ${record?.session_id?.slice(-8) || '—'}`;
                   },
                 },
               },
@@ -542,7 +508,6 @@ window.__ModuleLoader__.load({
 
       const notes = [t('chart.points', { used: points.length, total: records.length }), t('chart.hollow')];
       if (links.length) notes.push(t('chart.trajectory'));
-      if (commitFallback) notes.push(t('chart.noCommitAxis'));
       if (multiSession) notes.push(t('scope.sessions', { count: sessionIds.length }));
       const sessionLegend = multiSession
         ? h(
@@ -568,9 +533,8 @@ window.__ModuleLoader__.load({
                 h(
                   'button',
                   { key: branch, type: 'button', 'aria-pressed': branch === filter,
-                    style: { ...styles.button, ...styles.legendChip(branchColor(branch)), borderColor: branch === filter ? 'currentColor' : undefined },
+                    style: { ...styles.button, borderColor: branch === filter ? 'currentColor' : undefined },
                     onClick: () => setBranchFilter(branch === filter ? null : branch) },
-                  isScatter && h('span', { style: styles.legendDot(branchColor(branch)) }),
                   `${branch === filter ? '✓ ' : ''}${branch || '—'}`,
                 ),
               ),
@@ -583,7 +547,10 @@ window.__ModuleLoader__.load({
         h('style',null,plotStyles), readingBar,
         axisBar,
         legend,
-        points.length ? h('div', { style: styles.canvasWrap }, h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}`, style: styles.canvas }), h('i',{ref:markRef,className:'ms-plot-beacon','aria-hidden':true}))
+        points.length ? h('div', {style:{overflowX:'auto', maxWidth:'100%'}},
+          h('div', {style:{...styles.canvasWrap, minWidth:columns ? 70 + columns.labels.length * 16 : 0}},
+            h('canvas', {ref:canvasRef, role:'img', 'aria-label':`${axisTitle(xMeta)} × ${axisTitle(yMeta)}`, style:styles.canvas}),
+            h('i',{ref:markRef,className:'ms-plot-beacon','aria-hidden':true})))
           : h('div', { style: styles.chartNote }, t('empty.points')),
         sessionLegend,
         h('div', { style: styles.chartNote }, notes.join(' · ')),
@@ -608,12 +575,11 @@ window.__ModuleLoader__.load({
       const t = useTranslator();
       const [scope, setScope] = React.useState('repo');
       const state = useSnapshot(sessionId, scope);
-      if (state.loading) return h('div', { style: styles.root }, h('div', { style: styles.empty }, t('loading')));
+      if (state.loading && !state.data) return h('div', { style: styles.root }, h('div', { style: styles.empty }, t('loading')));
+      const error = state.error || state.failure;
+      const failure = error && (error.i18nKey ? t(error.i18nKey, error.i18nParams) : error.message || String(error));
       if (state.error) {
-        const message = state.error.i18nKey
-          ? t(state.error.i18nKey, state.error.i18nParams)
-          : state.error.message || String(state.error);
-        return h('div', { style: styles.root }, h('div', { style: styles.error }, message));
+        return h('div', { style: styles.root }, h('div', { style: styles.error }, failure));
       }
       const data = state.data || {};
       if (data.error) {
@@ -631,7 +597,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.empty }, t('empty.schema')),
         );
       }
-      return h(Workspace, { key: `${sessionId}:${scope}`, data, t, scope, setScope, stale: state.stale });
+      return h(Workspace, { key: sessionId, data, t, scope, setScope, failure, loading: state.loading, stale: state.stale });
     }
 
     function Title() {

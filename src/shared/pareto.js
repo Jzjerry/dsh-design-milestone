@@ -81,6 +81,23 @@ export function paretoFrontier(candidates, objectives) {
   return { frontier, dominated, excluded };
 }
 
+/** Rank summarized records; apply the same trust and constraint policy in all scope projections. */
+export function rankRecords(records, objectives, { includeTainted = false, ignoreConstraints = false } = {}) {
+  const candidates = [], excluded = [];
+  for (const { record_id, trust_level, constraints_passed, values } of records) {
+    if (includeTainted !== true && trust_level !== 'VERIFIED' && trust_level !== 'ARTIFACT') {
+      excluded.push({ record_id, reason: `TRUST_${trust_level ?? 'UNKNOWN'}` });
+    } else if (ignoreConstraints !== true && constraints_passed !== true) {
+      excluded.push({ record_id, reason: 'HARD_CONSTRAINT_FAILED' });
+    } else {
+      candidates.push({ id: record_id, values });
+    }
+  }
+  const result = paretoFrontier(candidates, objectives);
+  return { frontier: result.frontier, dominated_count: result.dominated.length, considered: candidates.length,
+    excluded: excluded.concat(result.excluded.map(({ id, reason }) => ({ record_id: id, reason }))) };
+}
+
 /**
  * True when `a` is at least as good as `b` everywhere and strictly better
  * somewhere. Vectors are already normalized so that smaller is better.

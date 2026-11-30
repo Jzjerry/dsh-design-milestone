@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparableDelta, cueDuration, observeChartTheme, scatterLinks } from '../src/shared/chart-presentation.js';
+import { commitColumns, comparableDelta, cueDuration, observeChartTheme, sessionColor, trajectoryLinks } from '../src/shared/chart-presentation.js';
 
-test('scatter arrows follow original indices within identified sessions, never across sessions', () => {
-  const points = ['a', 'b', undefined, 'b', 'a', ''].map((session_id, i) => ({ record: { session_id, branch: `b${i}` } }));
-  assert.deepEqual(scatterLinks(points, branch => branch), [
-    { from: 1, to: 3, color: 'b3' }, { from: 0, to: 4, color: 'b4' },
+test('arrows use history order, preserve hit indices and change colour across sessions', () => {
+  const p = (order, session_id) => ({ order, record: { session_id } });
+  // Sorted by metric X, not by history: A → B → A must never add a direct A → A edge.
+  const points = [p(12, 'A'), p(3, 'A'), p(7, 'B'), p(20, null)];
+  const a = sessionColor('A'), b = sessionColor('B'), unknown = sessionColor(null);
+  assert.notEqual(a, b);
+  assert.deepEqual(trajectoryLinks(points), [
+    {from:1, to:2, fromColor:a, toColor:b}, {from:2, to:0, fromColor:b, toColor:a}, {from:0, to:3, fromColor:a, toColor:unknown},
   ]);
+  assert.deepEqual(trajectoryLinks([points[2],points[0]]), [{from:0,to:1,fromColor:b,toColor:a}]);
+  assert.deepEqual(trajectoryLinks([points[0]]), []);
+});
+
+test('commit columns are equidistant and shared by hash across sessions, never by short prefix', () => {
+  const p = (commit, session_id) => ({ record: { commit, session_id } });
+  const points = [p('abcdef0123', 'A'), p('1234567890', 'B'), p('abcdef0456', 'B'), p('abcdef0123', 'C')];
+  assert.deepEqual(commitColumns(points), {
+    positions:[0,1,2,0], labels:['abcdef01','1234567','abcdef04'],
+  });
+  const missing = commitColumns([p(null, 'A'),p(null,'B')]);
+  assert.deepEqual(missing.positions,[0,1]);
+  assert.equal(new Set(missing.labels).size,2);
 });
 
 test('readout compares only the preceding eligible run, not the nearest plotted point', () => {
