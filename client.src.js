@@ -103,23 +103,25 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
-        padding: '10px 12px',
+        padding: '12px',
         fontSize: 12,
         color: 'var(--dsw-alias-label-primary, inherit)',
+        background: 'var(--dsw-alias-bg-base, transparent)',
         overflow: 'auto',
         height: '100%',
         boxSizing: 'border-box',
       },
       header: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' },
-      name: { fontWeight: 600, fontSize: 13 },
-      meta: { opacity: 0.65, fontSize: 11 },
+      name: { fontWeight: 650, fontSize: 14 },
+      meta: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 11 },
       row: {
         display: 'grid',
         gridTemplateColumns: '1fr auto',
-        gap: 6,
-        padding: '6px 8px',
-        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
-        borderRadius: 6,
+        gap: 7,
+        padding: '10px',
+        border: '1px solid var(--ms-line, var(--dsw-alias-border-l1, rgba(127,127,127,0.25)))',
+        borderRadius: 8,
+        background: 'var(--ms-accent-soft, var(--dsw-alias-bg-layer-1, transparent))',
       },
       mono: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, opacity: 0.8 },
       badge: (tier) => ({
@@ -139,46 +141,50 @@ window.__ModuleLoader__.load({
       button: {
         alignSelf: 'flex-start',
         fontSize: 11,
-        padding: '3px 10px',
+        fontWeight: 550,
+        padding: '4px 10px',
         borderRadius: 6,
-        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.35))',
-        background: 'transparent',
+        border: '1px solid var(--ms-line-strong, var(--dsw-alias-border-l2, rgba(127,127,127,0.35)))',
+        background: 'var(--ms-surface, var(--dsw-alias-bg-layer-1, transparent))',
         color: 'inherit',
         cursor: 'pointer',
       },
       chart: {
         display: 'flex',
         flexDirection: 'column',
-        gap: 6,
-        padding: '8px 8px 4px',
-        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))',
-        borderRadius: 6,
+        gap: 10,
+        padding: '12px',
+        border: '1px solid var(--ms-line, var(--dsw-alias-border-l1, rgba(127,127,127,0.25)))',
+        borderRadius: 10,
+        background: 'var(--ms-surface, var(--dsw-alias-bg-layer-1, transparent))',
+        boxShadow: '0 2px 8px var(--ms-shadow, transparent)',
       },
-      axisBar: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
-      axisField: { display: 'flex', gap: 4, alignItems: 'center', minWidth: 0 },
-      axisLabel: { opacity: 0.7, fontSize: 10 },
+      axisBar: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+      axisField: { display: 'flex', gap: 5, alignItems: 'center', minWidth: 0 },
+      axisLabel: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 10, fontWeight: 600 },
       select: {
         fontSize: 11,
-        maxWidth: 132,
-        padding: '2px 4px',
-        borderRadius: 4,
-        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.35))',
-        background: 'var(--dsw-alias-bg-layer-1, transparent)',
+        maxWidth: 148,
+        minHeight: 26,
+        padding: '3px 6px',
+        borderRadius: 5,
+        border: '1px solid var(--ms-line-strong, var(--dsw-alias-border-l2, rgba(127,127,127,0.35)))',
+        background: 'var(--ms-base, var(--dsw-alias-bg-base, transparent))',
         color: 'inherit',
       },
-      chartNote: { opacity: 0.65, fontSize: 10 },
+      chartNote: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 10, lineHeight: 1.5 },
       toggleRow: { display: 'flex', gap: 4, alignItems: 'center' },
       toggle: (isActive) => ({
         fontSize: 10,
-        padding: '2px 8px',
+        padding: '3px 9px',
         borderRadius: 999,
-        border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.35))',
-        background: isActive ? 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.18))' : 'transparent',
-        color: 'inherit',
+        border: '1px solid var(--ms-line, var(--dsw-alias-border-l1, rgba(127,127,127,0.35)))',
+        background: isActive ? 'var(--ms-accent-soft, var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.18)))' : 'transparent',
+        color: isActive ? 'var(--ms-accent, inherit)' : 'inherit',
         cursor: 'pointer',
-        opacity: isActive ? 1 : 0.65,
+        opacity: isActive ? 1 : 0.8,
       }),
-      legendRow: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 10, opacity: 0.75 },
+      legendRow: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 10, color: 'var(--dsw-alias-label-secondary, inherit)' },
       legendChip: (color) => ({
         display: 'inline-flex',
         gap: 4,
@@ -232,15 +238,20 @@ window.__ModuleLoader__.load({
 
 
     const plotStyles = `
-      .ms-plot .ms-plot-head {display:grid;gap:4px;padding:8px 2px;min-width:0;overflow-wrap:anywhere}
-      .ms-plot .ms-plot-kicker,.ms-plot .ms-plot-margin small {font:600 10px/1.4 ui-monospace,monospace;letter-spacing:.08em;color:var(--dsw-alias-label-secondary)}
-      .ms-plot .ms-plot-kicker code {display:inline-block;border:1px solid var(--dsw-alias-border-l2);border-radius:3px;padding:1px 4px;letter-spacing:0;color:var(--dsw-alias-label-primary)}
-      .ms-plot .ms-plot-meter {display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.ms-plot .ms-plot-meter b {font-size:22px;line-height:1.05;font-variant-numeric:tabular-nums}.ms-plot .ms-plot-meter span{font-size:11px}
-      .ms-plot[data-plot-skin=lab] .ms-plot-head {font-family:ui-monospace,monospace;border-inline-start:3px solid var(--dsw-alias-brand-primary);padding:8px;background:var(--dsw-alias-bg-layer-2)}
-      .ms-plot .ms-plot-delta {border-top:1px dashed var(--dsw-alias-border-l2);padding-top:4px;font-size:11px}
-      .ms-plot[data-plot-skin=paper] .ms-plot-meter b,.ms-plot .ms-plot-margin {font-family:ui-serif,Georgia,serif}
-      .ms-plot .ms-plot-margin {margin:4px 0 0;padding:4px 9px;border-inline-start:2px solid var(--dsw-alias-state-warn-primary);font-size:14px;line-height:1.5}.ms-plot .ms-plot-margin div {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-      .ms-plot .ms-plot-beacon {position:absolute;width:14px;height:14px;border-radius:50%;border:2px solid var(--dsw-alias-label-primary);opacity:0;pointer-events:none}
+      .ms-plot{min-width:0;overflow-wrap:anywhere}.ms-plot *{box-sizing:border-box}
+      .ms-plot button:hover,.ms-plot select:hover{border-color:var(--ms-accent);background:var(--ms-accent-soft)}
+      .ms-plot .ms-plot-head{display:grid;gap:6px;padding:11px;min-width:0;border:1px solid var(--ms-line);border-radius:7px;background:var(--ms-tint);overflow-wrap:anywhere}
+      .ms-plot .ms-plot-kicker,.ms-plot .ms-plot-margin small{font:650 10px/1.4 ui-monospace,monospace;letter-spacing:.09em;color:var(--ms-accent)}
+      .ms-plot .ms-plot-kicker code{display:inline-block;border:1px solid var(--ms-line-strong);border-radius:4px;padding:1px 5px;background:var(--ms-surface);letter-spacing:0;color:var(--ms-ink)}
+      .ms-plot .ms-plot-meter{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}.ms-plot .ms-plot-meter b{font-size:27px;line-height:1.05;font-weight:700;letter-spacing:-.025em;font-variant-numeric:tabular-nums}.ms-plot .ms-plot-meter span{font-size:11px;color:var(--ms-muted)}
+      .ms-plot[data-plot-skin=lab]{border-radius:3px;box-shadow:none;background:linear-gradient(180deg,var(--ms-tint),var(--ms-surface) 190px)}
+      .ms-plot[data-plot-skin=lab] .ms-plot-head{font-family:ui-monospace,monospace;border:0;border-inline-start:3px solid var(--ms-accent);border-radius:0;background:var(--ms-accent-soft)}
+      .ms-plot .ms-plot-delta{border-top:1px dashed var(--ms-line-strong);padding-top:6px;color:var(--ms-muted);font-size:11px}
+      .ms-plot[data-plot-skin=paper]{border-radius:3px;box-shadow:none}
+      .ms-plot[data-plot-skin=paper] .ms-plot-head{padding:9px 4px 12px;border:0;border-bottom:3px double var(--ms-accent);border-radius:0;background:transparent}
+      .ms-plot[data-plot-skin=paper] .ms-plot-meter b,.ms-plot .ms-plot-margin{font-family:ui-serif,Georgia,serif}
+      .ms-plot .ms-plot-margin{margin:0;padding:8px 10px;border-inline-start:2px solid var(--ms-accent);border-radius:0 4px 4px 0;background:var(--ms-tint);font-size:14px;line-height:1.55}.ms-plot .ms-plot-margin div{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+      .ms-plot .ms-plot-beacon{position:absolute;width:14px;height:14px;border-radius:50%;border:2px solid var(--ms-accent);opacity:0;pointer-events:none}
     `;
     function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0 }) {
       const options = axisOptions(data);
