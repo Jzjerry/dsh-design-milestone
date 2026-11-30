@@ -42,7 +42,7 @@
 - 受保护脚本改动并提交后，后续记录降级为 `TAINTED` 且被 Pareto 排除。
 - 存在未提交改动时同样降级为 `TAINTED`。
 - 评测进程非零退出时不产生记录，只留下失败的 `run.finished`。
-- 写保护 guard 拒绝 `scripts/milestone/eval.mjs`、`tests/**`、`.dsh/milestone/**`。
+- 写保护 guard 拒绝 `scripts/milestone/eval.mjs`、`tests/**`、`.dsh/milestone/**`（本项目已改为只保护评测脚本，见下）。
 - 公式引擎拒绝 `constructor.constructor(...)`、`process.exit`、`__proto__` 等内容。
 
 ## 4. 已修复的集成问题与剩余风险
@@ -54,6 +54,7 @@
 - 沙箱不可用时 `sandbox_enforcement` 记录为 `none`，UI 与文档必须显示这一差异。
 - **面板集成修复**：在线重新启用 Bundle 后，旧路由返回 `404`，新路由对匿名请求返回 `401`；已认证浏览器能从活动的演示会话取得快照。实时 Slot 检查确认新的 tab 注册键。尚未验收在当前页面点开右栏后直接看到记录。
 - **自建仓库 LOC 自测**：在临时仓库中以 `code_stats` 预设跑通 baseline → 改动 → 评测：`total_loc` 77 → 83（新增 `src/extra.js`），改动受保护测试文件时记录为 `TAINTED`，恢复基线内容后回到 `VERIFIED`；同一 Session 的面板快照返回该项目与 3 条记录，未知 Session 返回 `SESSION_UNAVAILABLE`。
+- **本仓库已绑定 Milestone**：`code_stats` 预设，基线 `bl_a7233c84` 锚在 `7eeb069`；`total_loc=3831`、`code_files=23`、`max_file_loc=938`、`test_pass_rate=1`，隔离为 `clone` + 沙箱 `full`。此仓库只把 `scripts/milestone/eval.mjs` 列为受保护文件，`tests/**` 保持可编辑；`.dsh/milestone/` 本地存储已被 `.gitignore` 排除。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
 
 ## 5. 下一步建议顺序
