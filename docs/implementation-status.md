@@ -24,7 +24,8 @@
 | 元数据 | `locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md` | 双语标题/描述、详情文档、原始图标 |
 | 测试 | `tests/*.test.js` | 30 个用例，覆盖核心逻辑与真实临时仓库集成，包含面板注册键及快照路由的回归测试 |
 | 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot?sessionId=` 走 DSH Connection，仅 Host 所有者可查询活动会话；已撤下旧公开路由 |
-| 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；已确认当前页面加载新注册键 |
+| 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
+| 可视化曲线 | [client.js](../client.js) `Chart` | 纯 SVG，无图表依赖；X 轴可选记录顺序或任意指标，Y 轴选任意指标，缺失值的记录不落点 |
 
 ## 2. 与计划的关键偏离
 
@@ -33,7 +34,7 @@
 3. **同步与异步统一走同一状态机**：`async_worktree` 只是不等待；未接入 `ctx.jobs`，后台任务在进程内登记，重启后由 Journal `interrupted` 收敛（尚未实现收敛逻辑）。
 4. **`git notes` 已具备读写方法但未接入工具/流程**：Notes envelope 与导入校验留待第二阶段。
 5. **Token 统计未接入**：记录中 `telemetry.token_source = "unavailable"`，未读 Session usage。
-6. **面板先交付只读摘要**：使用 DSH Connection 的所有者专用 Fetch 通道，不向共享访问者开放；演进图、交互式 Pareto 和导航仍待实现。
+6. **面板先交付只读摘要**：使用 DSH Connection 的所有者专用 Fetch 通道，不向共享访问者开放；折线图已可用，交互式 Pareto 选择、分叉跳转和导航仍待实现。
 
 ## 3. 已验证
 
@@ -55,6 +56,7 @@
 - **面板集成修复**：在线重新启用 Bundle 后，旧路由返回 `404`，新路由对匿名请求返回 `401`；已认证浏览器能从活动的演示会话取得快照。实时 Slot 检查确认新的 tab 注册键。尚未验收在当前页面点开右栏后直接看到记录。
 - **自建仓库 LOC 自测**：在临时仓库中以 `code_stats` 预设跑通 baseline → 改动 → 评测：`total_loc` 77 → 83（新增 `src/extra.js`），改动受保护测试文件时记录为 `TAINTED`，恢复基线内容后回到 `VERIFIED`；同一 Session 的面板快照返回该项目与 3 条记录，未知 Session 返回 `SESSION_UNAVAILABLE`。
 - **本仓库已绑定 Milestone**：`code_stats` 预设，基线 `bl_a7233c84` 锚在 `7eeb069`；`total_loc=3831`、`code_files=23`、`max_file_loc=938`、`test_pass_rate=1`，隔离为 `clone` + 沙箱 `full`。此仓库只把 `scripts/milestone/eval.mjs` 列为受保护文件，`tests/**` 保持可编辑；`.dsh/milestone/` 本地存储已被 `.gitignore` 排除。
+- **可视化曲线**：右栏面板加入纯 SVG 折线图，X 轴可在「记录顺序」与任意指标间切换，Y 轴在任意指标间切换；实测切到 `Average file size` 后坐标轴刻度与标签随之更新，空值记录被跳过并在脚注写明 `2 / 2 条记录有这两个指标`。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
 
 ## 5. 下一步建议顺序
