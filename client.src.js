@@ -562,7 +562,7 @@ window.__ModuleLoader__.load({
     function Panel(props) {
       const sessionId = props.sessionId;
       const t = useTranslator();
-      const [scope, setScope] = React.useState('session');
+      const [scope, setScope] = React.useState('repo');
       const state = useSnapshot(sessionId, scope);
       if (state.loading) return h('div', { style: styles.root }, h('div', { style: styles.empty }, t('loading')));
       if (state.error) {
@@ -613,21 +613,21 @@ window.__ModuleLoader__.load({
             'button',
             {
               type: 'button',
-              style: styles.toggle(scope === 'session'),
-              'aria-pressed': scope === 'session' ? 'true' : 'false',
-              onClick: () => setScope('session'),
-            },
-            t('scope.session'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
               style: styles.toggle(scope === 'repo'),
               'aria-pressed': scope === 'repo' ? 'true' : 'false',
               onClick: () => setScope('repo'),
             },
             t('scope.repo'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: styles.toggle(scope === 'session'),
+              'aria-pressed': scope === 'session' ? 'true' : 'false',
+              onClick: () => setScope('session'),
+            },
+            t('scope.session'),
           ),
         ),
         h(Chart, { key: 'chart', data, t }),

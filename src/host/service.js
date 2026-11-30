@@ -564,7 +564,7 @@ export class MilestoneService {
    *
    * @param {{ agent: unknown }} input
    */
-  async panelSnapshot({ agent, scope = 'session' }) {
+  async panelSnapshot({ agent, scope = 'repo' }) {
     const { git, index, schema } = await this.projectState(agent);
     if (!schema) {
       return { ok: true, initialized: false, repo: git.root, records: [], frontier: [], sessions: [] };
