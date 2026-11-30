@@ -28,6 +28,7 @@
 | 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4；折线图与散点图可切换，X 轴默认是提交短 hash 的分类轴，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
 | 双目标散点图 | [client.src.js](../client.src.js) `trajectoryPlugin` | 默认取 schema 的两个目标，目标不变化时退回首个变化最多的指标对；按提交顺序画箭头，多分支时按分支着色并给出图例 |
 | 本地化 | [src/shared/i18n.js](../src/shared/i18n.js)、[locale/](../locale) | 面板文案、指标名与单位 zh/en 双语，未收录的指标回落到 schema 原文；跟随 Client locale 并在切换时重绘 |
+| 会话用量横轴 | [src/host/telemetry.js](../src/host/telemetry.js)、[service.js](../src/host/service.js) | 折线 X 轴可选对话轮数、累计 Token、Session 用时；记录时快照 `telemetry`，历史记录按提交时间从 Session 日志回填 |
 | Client 构建 | [scripts/build-client.mjs](../scripts/build-client.mjs)、[src/shared/chart-math.js](../src/shared/chart-math.js) | `npm run build:client` 把 chart.js 内联进 `client.js`（约 214 KB）；`chart-math.js` 无依赖，含 `shortCommit` 与分类轴序列，供测试直接导入 |
 
 ## 2. 与计划的关键偏离
@@ -62,6 +63,7 @@
 - **可视化曲线（Chart.js）**：面板改用打包进 `client.js` 的 Chart.js v4 折线图，X 轴可在「记录顺序」与任意指标间切换，Y 轴在任意指标间切换；实测 X 轴切到 `Total lines of code`、Y 轴切到 `Average file size` 后刻度与轴标题同步更新，悬停提示显示 commit、数值与可信等级，空值记录被跳过并在脚注写明 `N / M 条记录有这两个指标`。`chart.js` 与 `esbuild` 仅为开发依赖，安装后的 Bundle 仍无运行时依赖、无需构建。
 - **指标文案本地化**：`metric.*` 与 `unit.*` 词条补齐中英两份，轴标题与下拉框使用同一套翻译；面板里原来的目标摘要行（`max_file_loc minimize vs test_pass_rate maximize`）已移除，因为它在单目标或方向未变时不传达任何进展信息。
 - **散点图与本地化**：散点视图实测画出 4 个点并按提交顺序连出箭头（`3.8k→4.1k→(上跳)→4.2k`），折线/散点切换正常；面板文案实测在英文界面渲染为英文，中文词典由测试校验键一致与占位符替换，未在真实界面切换语言验证。
+- **会话用量横轴**：X 轴三档实测可用——对话轮数 13→18、累计 Token 40M→100M、Session 用时 100→140 分钟，6 条历史记录全部由 Session 日志回填；新记录 `0c2cea8` 自带 `token_source: "session"` 快照（19 轮、115,378,756 tokens、141.6 分钟）。回填只在 Session 仍驻留内存且记录属于该 Session 时生效。
 - Windows 路径、CRLF 报告、Vivado 真实报告均未测试。
 
 ## 5. 下一步建议顺序
