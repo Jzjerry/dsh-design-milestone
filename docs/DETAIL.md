@@ -71,8 +71,20 @@ old TAINTED record remains evidence of the old, broken extractor.
 ### Adding or redefining a metric
 
 `milestone_stage_metrics` takes `raw_metrics`, `derived_metrics` or `categories`
-and a review reason. The previous baseline is closed, a new one is locked, and
-every earlier record keeps the definition it was measured under. The trend chart
+and a review reason.
+
+A **derived** metric is pure arithmetic over stored raw values, so adding or
+changing one applies to history immediately: every record is recomputed under
+the current formula when the panel or a query reads it, with no new evaluation.
+The stored record stays immutable and the reading strip marks such records as
+*derived recomputed*. The two sides of a formula change are therefore one
+comparable series, which is why a derived axis never shows a definition
+boundary.
+
+A **raw** metric comes from the evaluation artefacts themselves, so changing its
+extractor can only take effect for later runs; the previous baseline is closed,
+a new one is locked, and every earlier record keeps the definition it was
+measured under. The trend chart
 splits at that point: the boundary is labelled *definition change*, the older
 segment is tinted down, and selecting an older point reports *earlier
 definition* so its value is never read as a delta against the current rule.

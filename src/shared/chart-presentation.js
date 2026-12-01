@@ -58,7 +58,13 @@ export function comparableDelta(records, selected, key) {
 // A metric is only comparable within one definition. Each locked baseline
 // carries per-metric signatures, so a changed extractor starts a new segment
 // instead of joining two different measurements into one trend.
-export function metricEpochs(points, epochs, metric) {
+export function metricEpochs(points, epochs, metric, options = {}) {
+  // A derived metric is recomputed from stored raw values under the current
+  // formula, so its whole series is one comparable definition by construction.
+  if (options.derived) {
+    const keys = points.map(() => 'derived');
+    return { keys, boundaries: [], current: 'derived', stale: keys.map(() => false) };
+  }
   const keyOf = (baselineId) => {
     const epoch = (epochs ?? []).find((entry) => entry.baseline_id === baselineId);
     const signature = epoch?.metric_hashes?.[metric];

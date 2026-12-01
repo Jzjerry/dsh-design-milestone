@@ -45,6 +45,7 @@ export function shortCommit(record) {
 export function axisOptions(data) {
   const metrics = (data?.metrics || []).map((metric) => ({
     key: metric.name,
+    kind: metric.kind || 'raw',
     label: metric.label || metric.name,
     unit: metric.unit || '',
     goal: metric.goal || 'none',

@@ -767,7 +767,7 @@ export class MilestoneService {
     const records = [...index.records.values()]
       .filter((record) => args.includeTainted === true || record.provenance?.trust_level !== 'TAINTED')
       .sort((a, b) => String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)))
-      .map((record) => summarizeRecord(record, index.annotations.get(record.record_id) ?? [], args.metrics));
+      .map((record) => summarizeRecord(record, index.annotations.get(record.record_id) ?? [], args.metrics, schema));
     return {
       project: schema.project_name,
       baseline_id: index.baseline?.baseline_id ?? null,
@@ -792,7 +792,7 @@ export class MilestoneService {
     if (!schema) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
     const catalog = metricCatalog(schema);
     const objectives = normalizeObjectives(args.objectives, catalog);
-    const records = [...index.records.values()].map(record => summarizeRecord(record));
+    const records = [...index.records.values()].map(record => summarizeRecord(record, [], undefined, schema));
     const result = rankRecords(records, objectives, args);
     const byId = new Map(records.map(record => [record.record_id, record]));
     return {
@@ -823,7 +823,7 @@ export class MilestoneService {
     const history = [...index.records.values()]
       .filter(record => inScope(record.run?.trigger?.session_id))
       .sort((a, b) => String(a.commit.committed_at).localeCompare(String(b.commit.committed_at)))
-      .map(record => summarizeRecord(record, notes.get(record.record_id) ?? []));
+      .map(record => summarizeRecord(record, notes.get(record.record_id) ?? [], undefined, schema));
     const backfilled = [];
     for (const record of history) {
       const sessionId = record.session_id;
@@ -1159,19 +1159,7 @@ export class MilestoneService {
   }
 
   computeDerived(schema, rawValues) {
-    /** @type {Record<string, number | null>} */
-    const values = {};
-    const lookup = (name) => {
-      if (Object.hasOwn(rawValues, name)) return rawValues[name];
-      if (Object.hasOwn(values, name)) return values[name];
-      return undefined;
-    };
-    for (const [name, metric] of Object.entries(schema.derived_metrics)) {
-      const compiled = metric.__compiled ?? (metric.__compiled = compileExpression(metric.expr));
-      const value = evaluateExpression(compiled, lookup);
-      values[name] = typeof value === 'number' ? value : null;
-    }
-    return { values };
+    return { values: derivedValues(schema, rawValues) };
   }
 
   evaluateConstraints(schema, rawValues, derivedValues) {
@@ -1290,6 +1278,52 @@ function tail(text, max) {
   return text.length <= max ? text : text.slice(-max);
 }
 
+/**
+ * Re-evaluate every derived metric from stored raw values. A derived metric is
+ * paper arithmetic over measurements, so a formula change applies to history
+ * without re-running the pipeline.
+ *
+ * @param {Record<string, any>} schema
+ * @param {Record<string, any>} rawValues
+ * @returns {Record<string, number | null>}
+ */
+export function derivedValues(schema, rawValues) {
+  /** @type {Record<string, number | null>} */
+  const values = {};
+  const lookup = (name) => {
+    if (Object.hasOwn(rawValues, name)) return rawValues[name];
+    if (Object.hasOwn(values, name)) return values[name];
+    return undefined;
+  };
+  for (const [name, metric] of Object.entries(schema?.derived_metrics ?? {})) {
+    const compiled = metric.__compiled ?? (metric.__compiled = compileExpression(metric.expr));
+    const value = evaluateExpression(compiled, lookup);
+    values[name] = typeof value === 'number' ? value : null;
+  }
+  return values;
+}
+
+/**
+ * Projection values for one record: stored raw measurements, derived metrics
+ * recomputed under the current schema, and the names that changed.
+ *
+ * @param {Record<string, any>} record
+ * @param {Record<string, any> | null} [schema]
+ */
+export function valuesFor(record, schema) {
+  const raw = record?.raw_values ?? {};
+  const stored = record?.computed_values ?? {};
+  const merged = { ...raw, ...stored };
+  if (!schema) return { values: merged, recomputed: [] };
+  const recomputed = [];
+  for (const [name, value] of Object.entries(derivedValues(schema, raw))) {
+    if (value === null || value === undefined) continue;
+    merged[name] = value;
+    if (stored[name] !== value) recomputed.push(name);
+  }
+  return { values: merged, recomputed };
+}
+
 function allValues(record) {
   return { ...(record.raw_values ?? {}), ...(record.computed_values ?? {}) };
 }
@@ -1365,14 +1399,15 @@ export function diffMetrics(before, after) {
  * @param {Record<string, any>[]} [notes]
  * @param {string[]} [metrics]
  */
-export function summarizeRecord(record, notes = [], metrics) {
+export function summarizeRecord(record, notes = [], metrics, schema) {
   if (!record) return null;
   const finalized = Journal.finalizeRecord(record, notes);
-  const all = allValues(finalized);
+  const { values: all, recomputed } = valuesFor(finalized, schema);
   const selected = metrics && metrics.length > 0
     ? Object.fromEntries(Object.entries(all).filter(([name]) => metrics.includes(name)))
     : all;
   return {
+    derived_recomputed: recomputed,
     record_id: finalized.record_id,
     session_id: finalized.run?.trigger?.session_id ?? null,
     commit: finalized.commit.short,

@@ -110,7 +110,7 @@ export function createPlot(React, ChartJS) {
     const columns = byCommit ? commitColumns(points) : null;
     // Segment the series by metric definition: values measured under two
     // different extractors are not one comparable trend.
-    const epochState = yMeta ? metricEpochs(points, data.metric_epochs, yMeta.key) : null;
+    const epochState = yMeta ? metricEpochs(points, data.metric_epochs, yMeta.key, { derived: yMeta.kind === 'derived' }) : null;
     const selectedEpochStale = Boolean(selectedPoint && epochState)
       && epochState.stale[points.indexOf(selectedPoint)];
     const xLogOk = (isScatter || activeX !== COMMIT_KEY) && xMeta?.source !== 'time' && logApplicable(points.map(({ x }) => x));
@@ -391,7 +391,8 @@ export function createPlot(React, ChartJS) {
         meter(1, yMeta, readY, dY, goalY)),
       (sub.length > 0 || issues.length > 0 || selectedEpochStale) && h('div', { className: 'ms-read-sub' }, ...sub,
         ...issues.map((issue) => h('span', { key: issue, className: 'ms-chip', 'data-tone': 'bad' }, issue)),
-        selectedEpochStale && h('span', { key: 'epoch', className: 'ms-chip', 'data-tone': 'warn', title: t('plot.epochHint') }, t('plot.epochOlder'))));
+        selectedEpochStale && h('span', { key: 'epoch', className: 'ms-chip', 'data-tone': 'warn', title: t('plot.epochHint') }, t('plot.epochOlder')),
+        current?.derived_recomputed?.length > 0 && h('span', { key: 'recomputed', className: 'ms-chip', title: t('plot.recomputedHint') }, t('plot.recomputed'))));
 
     // ── Tier 2 · selection note ───────────────────────────────────────────
     const flags = selected ? [

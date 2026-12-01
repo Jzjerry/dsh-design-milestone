@@ -231,6 +231,39 @@ test('staging a metric starts a new segment and keeps earlier records comparable
   assert.deepEqual(snapshot.records.map((record) => record.baseline_id), [initialized.baseline_id, staged.baseline_id]);
 });
 
+test('a staged derived metric backfills history without a new evaluation', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  const before = await service.runEval(
+    { hypothesis: 'Measure before the derived metric exists' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+
+  await service.stageMetrics(
+    {
+      expectedBaselineId: initialized.baseline_id,
+      reason: 'Add a lines-per-file ratio computed from stored raw values',
+      overrides: {
+        derived_metrics: { loc_per_file: { label: 'LOC per file', unit: 'lines/file', goal: 'minimize', expr: 'total_loc / code_files' } },
+      },
+    },
+    { agent: AGENT },
+  );
+
+  const snapshot = await service.panelSnapshot({ agent: AGENT });
+  assert.equal(snapshot.records.length, 1, 'no new evaluation was needed');
+  const [record] = snapshot.records;
+  assert.equal(record.record_id, before.record.record_id);
+  assert.ok(Number.isFinite(record.values.loc_per_file));
+  assert.deepEqual(record.derived_recomputed, ['loc_per_file']);
+
+  // The frozen record is untouched: the value exists only in the projection.
+  const raw = JSON.parse(await fs.readFile(path.join(repo.root, '.dsh/milestone/records.jsonl'), 'utf8')
+    .then((text) => text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).find((event) => event.type === 'record.committed').payload.record)
+    .then((record) => JSON.stringify(record)));
+  assert.equal(raw.computed_values.loc_per_file, undefined);
+});
+
 test('staging refuses an identical definition or a stale baseline', async () => {
   const { repo, service } = await setup();
   const initialized = await initWithTemplate(repo, service);

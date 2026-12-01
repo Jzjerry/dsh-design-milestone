@@ -45,6 +45,17 @@ test('a changed definition splits the series while an unchanged metric stays who
   assert.deepEqual(size.stale, [false, false, false]);
 });
 
+test('a derived metric is recomputed, so it never splits by definition', () => {
+  const epochs = [
+    { baseline_id: 'b1', metric_hashes: { ratio: 'r1' } },
+    { baseline_id: 'b2', metric_hashes: { ratio: 'r2' } },
+  ];
+  const points = [{ record: { baseline_id: 'b1' } }, { record: { baseline_id: 'b2' } }];
+  const state = metricEpochs(points, epochs, 'ratio', { derived: true });
+  assert.deepEqual(state.boundaries, []);
+  assert.deepEqual(state.stale, [false, false]);
+});
+
 test('an unknown definition never merges silently into the current segment', () => {
   const points = [{ record: { baseline_id: 'legacy' } }, { record: { baseline_id: 'b2' } }];
   const state = metricEpochs(points, [{ baseline_id: 'b2', metric_hashes: { speed: 'h2' } }], 'speed');
