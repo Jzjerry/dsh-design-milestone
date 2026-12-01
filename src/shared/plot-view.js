@@ -68,6 +68,7 @@ export function createPlot(React, ChartJS) {
     const [yScale, setYScale] = React.useState('linear');
     const [showPath, setShowPath] = React.useState(false);
     const [showBest, setShowBest] = React.useState(true);
+    const [showFrontier, setShowFrontier] = React.useState(true);
     const [bySession, setBySession] = React.useState(false);
     const [zoomed, setZoomed] = React.useState(false);
     const resetZoomRef = React.useRef(null);
@@ -135,7 +136,7 @@ export function createPlot(React, ChartJS) {
     const unitOf = (meta) => (meta ? metricText(t, 'unit', meta) : '');
     const goalGlyph = (goal) => goal === 'minimize' ? t('plot.lower') : goal === 'maximize' ? t('plot.higher') : '';
 
-    const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions,
+    const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions, showFrontier,
       points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed, record.baseline_id]),
       epochState?.keys,
       edges.map((edge) => [edge.from, edge.to, edge.branch]),
@@ -240,6 +241,7 @@ export function createPlot(React, ChartJS) {
             msOverlay: {
               skin, pal, mode: isScatter ? 'scatter' : 'line', path: pathOrder, showPath, step: historyX && showBest,
               best: best.series, bestIndex: isScatter ? -1 : best.best, frontier, corner, tail, latest: latestIndex, selected: -1,
+              showFrontier,
               epochBreaks: epochState?.boundaries ?? [],
               epochLabel: t('plot.epochChange'),
               edges,
@@ -445,6 +447,7 @@ export function createPlot(React, ChartJS) {
       h('div', { className: 'ms-pop-body' },
         h('div', { className: 'ms-pop-row' }, lineXIsNumeric && scaleSwitch('x', xLog ? 'log' : 'linear', setXScale, xLogOk), scaleSwitch('y', yLog ? 'log' : 'linear', setYScale, yLogOk)),
         isScatter && check(showPath, setShowPath, t('plot.showPath')),
+        isScatter && check(showFrontier, setShowFrontier, t('plot.frontierRing')),
         !isScatter && check(showBest, setShowBest, t('plot.bestEnvelope')),
         check(colorSessions, setBySession, t('plot.bySession'), !multiSession),
         h('div', { className: 'ms-pop-row' },
@@ -457,7 +460,9 @@ export function createPlot(React, ChartJS) {
     const legendItems = [
       ['dot', t('plot.key.verified')], ['ring', t('plot.key.tainted')], ['cross', t('plot.key.failed')],
       ['accent', t(isScatter ? 'plot.key.frontierPoint' : 'plot.key.best')],
-      ...(isScatter ? [['stair', t('plot.key.frontier')], ['tail', t('plot.key.tail')]] : [['line', t('plot.key.path')], ...(historyX && showBest ? [['step', t('plot.key.step')]] : [])]),
+      ...(isScatter
+        ? [...(showFrontier ? [['frontier-ring', t('plot.key.frontierRing')]] : []), ['tail', t('plot.key.tail')]]
+        : [['line', t('plot.key.path')], ...(historyX && showBest ? [['step', t('plot.key.step')]] : [])]),
       ['keys', t('plot.key.keyboard')],
     ];
     const help = h('details', { className: 'ms-pop ms-help' },

@@ -88,7 +88,8 @@ export const plotCss = `
 .ms-plot .ms-key [data-k=cross]::before{content:'×';inset:auto;color:var(--plot-bad);font-weight:700;line-height:10px;left:4px}
 .ms-plot .ms-key [data-k=accent]::before{width:8px;height:8px;border-radius:50%;background:var(--plot-accent2)}
 .ms-plot .ms-key [data-k=line]::before{height:1px;width:16px;background:var(--plot-trace)}
-.ms-plot .ms-key [data-k=step]::before,.ms-plot .ms-key [data-k=stair]::before{width:14px;height:8px;border:solid var(--plot-accent2);border-width:0 0 1.5px 1.5px;transform:scaleY(-1)}
+.ms-plot .ms-key [data-k=step]::before{width:14px;height:8px;border:solid var(--plot-accent2);border-width:0 0 1.5px 1.5px;transform:scaleY(-1)}
+.ms-plot .ms-key [data-k=frontier-ring]::before{width:9px;height:9px;border-radius:50%;border:1.6px solid var(--plot-bad)}
 .ms-plot .ms-key [data-k=tail]::before{height:1.5px;width:16px;background:linear-gradient(90deg,transparent,var(--plot-trace))}
 .ms-plot .ms-key [data-k=keys]::before{content:'←→';inset:auto;font-size:9px;color:var(--plot-muted)}
 .ms-plot .ms-chips{display:flex;gap:5px;overflow-x:auto;padding-bottom:2px;font-size:10.5px;color:var(--plot-muted)}

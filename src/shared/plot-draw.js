@@ -197,25 +197,20 @@ export const overlayPlugin = {
       }
     }
 
-    // 3 · 2-D frontier staircase (scatter).
-    if (cfg.mode === 'scatter' && cfg.frontier.length && cfg.corner) {
-      const fr = list(cfg.frontier);
-      const stair = [];
-      fr.forEach((p, k) => {
-        if (k) {
-          const a = fr[k - 1];
-          stair.push({ x: cfg.corner.x === 'left' ? Math.max(a.x, p.x) : Math.min(a.x, p.x), y: cfg.corner.y === 'top' ? Math.max(a.y, p.y) : Math.min(a.y, p.y) });
-        }
-        stair.push({ x: p.x, y: p.y });
-      });
-      if (skin === 'paper') {
-        style(ctx, { color: pal.highlight, width: 9, alpha: 0.5, cap: 'round' });
-        ctx.globalCompositeOperation = 'multiply';
-        trace(ctx, stair.length > 1 ? stair : [stair[0], { x: stair[0].x + 0.1, y: stair[0].y }], 'native');
-        ctx.globalCompositeOperation = 'source-over';
-      } else if (stair.length > 1) {
-        style(ctx, skin === 'lab' ? { color: pal.accent2, width: 1.4, alpha: 0.9, glow: pal.glow } : { color: pal.accent, width: 1.5, alpha: 0.85 });
-        trace(ctx, stair, skin);
+    // 3 · 2-D frontier: a red ring per non-dominated point. A connecting
+    // staircase implies an ordering the frontier does not have.
+    if (cfg.mode === 'scatter' && cfg.showFrontier !== false) {
+      for (const p of list(cfg.frontier)) {
+        const radius = skin === 'paper' ? 8 : skin === 'lab' ? 7.5 : 7;
+        style(ctx, {
+          color: pal.bad,
+          width: skin === 'paper' ? 1.8 : 1.6,
+          alpha: skin === 'lab' ? 0.95 : 0.9,
+          glow: skin === 'lab' ? pal.glow : 0,
+        });
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
 
