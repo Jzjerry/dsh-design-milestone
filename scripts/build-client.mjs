@@ -10,6 +10,7 @@ await build({
   entryPoints: ['client.src.js'],
   outfile: 'client.js',
   bundle: true,
+  loader: { '.svg': 'dataurl' },
   format: 'iife',
   target: ['es2022'],
   minify: true,

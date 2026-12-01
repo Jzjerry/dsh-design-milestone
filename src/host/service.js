@@ -23,6 +23,8 @@ const JOURNAL_DIR = '.dsh/milestone';
 /** Sidecar ref that carries the journal to every clone of the repository. */
 const NOTES_REF = 'milestone';
 const NOTE_VERSION = 1;
+const SESSION_COUNTERS = ['turns', 'steps', 'tokens'];
+const hasSessionCounters = (telemetry) => SESSION_COUNTERS.every(field => Number.isFinite(telemetry?.[field]));
 
 
 export class MilestoneService {
@@ -34,7 +36,7 @@ export class MilestoneService {
    *   logger?: { info: (message: string) => void, warn: (message: string) => void },
    *   resolveWorkingDirectory: (agent: unknown) => Promise<string>,
    *   telemetry?: (input: { sessionId?: string }) => Promise<Record<string, unknown> | null>,
-   *   sessionTimeline?: (sessionId?: string) => readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null,
+   *   sessionTimeline?: (sessionId?: string) => readonly { at: number, turns: number, steps: number, tokens: number, elapsed_ms: number | null }[] | null,
    *   sessionEvents?: (sessionId: string) => Promise<{ createdAt: number, events: readonly any[] } | null>,
    *   confirmGovernance?: (request: {
    *     kind: 'relock_baseline' | 'stage_metrics',
@@ -1223,7 +1225,7 @@ export class MilestoneService {
     const backfilled = [];
     for (const record of history) {
       const sessionId = record.session_id;
-      if (!sessionId || (Number.isFinite(record.telemetry?.turns) && Number.isFinite(record.telemetry?.tokens))) {
+      if (!sessionId || hasSessionCounters(record.telemetry)) {
         backfilled.push(record);
         continue;
       }
@@ -1315,32 +1317,30 @@ export class MilestoneService {
   }
 
   /**
-   * Fill in turns/tokens/elapsed for a record that predates telemetry capture,
-   * using what the Session knew at the recorded commit time. Records written
-   * with telemetry keep their own snapshot: it is the authoritative value.
+   * Fill missing counters from the log at capture time (or commit time for
+   * records without a capture timestamp). Never overwrite an embedded value.
    *
    * @param {any} record
-   * @param {readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null} timeline
+   * @param {readonly { at: number, turns: number, steps: number, tokens: number, elapsed_ms: number | null }[] | null} timeline
    */
   withSessionTelemetry(record, timeline) {
     if (!record) return record;
     const known = record.telemetry;
-    if (known && Number.isFinite(known.turns) && Number.isFinite(known.tokens)) return record;
-    if (!timeline || timeline.length === 0) return record;
-    const committedAt = Date.parse(record.committed_at);
-    if (!Number.isFinite(committedAt)) return record;
-    const sample = sampleAt(timeline, committedAt);
+    if (hasSessionCounters(known) || !timeline?.length) return record;
+    const capturedAt = Date.parse(known?.captured_at);
+    const at = Number.isFinite(capturedAt) ? capturedAt : Date.parse(record.committed_at);
+    if (!Number.isFinite(at)) return record;
+    const sample = sampleAt(timeline, at);
     if (!sample) return record;
-    return {
-      ...record,
-      telemetry: {
-        ...(known ?? {}),
-        turns: sample.turns,
-        tokens: sample.tokens,
-        elapsed_ms: sample.elapsed_ms,
-        token_source: 'session-log',
-      },
-    };
+    const telemetry = { ...known };
+    for (const field of SESSION_COUNTERS) {
+      if (!Number.isFinite(telemetry[field]) && Number.isFinite(sample[field])) {
+        telemetry[field] = sample[field];
+        if (field === 'tokens') telemetry.token_source = 'session-log';
+      }
+    }
+    if (!Number.isFinite(telemetry.elapsed_ms) && Number.isFinite(sample.elapsed_ms)) telemetry.elapsed_ms = sample.elapsed_ms;
+    return { ...record, telemetry };
   }
 
   /** @param {{ runId: string }} args */

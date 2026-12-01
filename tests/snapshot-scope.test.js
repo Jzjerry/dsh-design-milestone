@@ -23,7 +23,7 @@ test('tool writes and panel transport read the same session through the Connecti
   const repo = await makeRepo();
   let timelineReads = 0;
   const service = new MilestoneService({ fs, exec: repo.exec, resolveWorkingDirectory: async () => repo.root,
-    telemetry: async ({ sessionId }) => ({ turns: sessionId === alice.id ? 4 : 30, tokens: 80, elapsed_ms: 200 }),
+    telemetry: async ({ sessionId }) => ({ turns: sessionId === alice.id ? 4 : 30, steps: sessionId === alice.id ? 9 : 50, tokens: 80, elapsed_ms: 200 }),
     sessionEvents: async () => { timelineReads++; return null; } });
   const request = connect(service);
   const snapshot = (agent, scope) => fetchSnapshot(agent.id, scope, undefined, request);
@@ -45,6 +45,8 @@ test('tool writes and panel transport read the same session through the Connecti
   const repoData = await snapshot(alice, 'repo');
   assert.deepEqual(repoData.records.map(r => r.session_id), [alice.id, bob.id]);
   assert.equal(repoData.records.at(-1).cumulative_telemetry.turns, 34);
+  assert.deepEqual(repoData.records.map(r => r.telemetry.steps), [9, 50]);
+  assert.deepEqual(repoData.records.map(r => r.cumulative_telemetry.steps), [9, 59]);
   assert.deepEqual(repoData.excluded.map(x => x.record_id), [b.record_id]);
   assert.equal(repoData.active_runs.length, 3);
   for (const [agent, other] of [[alice, bob], [bob, alice]]) {

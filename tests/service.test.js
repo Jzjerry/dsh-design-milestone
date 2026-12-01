@@ -46,6 +46,20 @@ test('initialises a project, locks a baseline and refuses a second init', async 
   );
 });
 
+test('backfill fills missing steps at capture time without overwriting saved telemetry', async () => {
+  const { service } = await setup();
+  const legacy = {
+    committed_at: '2026-01-01T00:00:01Z',
+    telemetry: { turns: 8, tokens: 90, token_source: 'session', captured_at: '2026-01-01T00:00:02Z' },
+  };
+  const timeline = [1, 2, 3].map(i => ({ at: Date.parse(legacy.committed_at) + (i - 1) * 1000,
+    turns: 1, steps: i, tokens: 10, elapsed_ms: i * 1000 }));
+  assert.strictEqual(service.withSessionTelemetry(legacy, null), legacy);
+  assert.deepEqual(service.withSessionTelemetry(legacy, timeline).telemetry, { ...legacy.telemetry, steps: 2, elapsed_ms: 2000 });
+  assert.equal(service.withSessionTelemetry({ committed_at: legacy.committed_at }, timeline).telemetry.steps, 1);
+  assert.equal(legacy.telemetry.steps, undefined);
+});
+
 test('init tool returns lossless JSON when no template is installed', async () => {
   const { service } = await setup();
   const tool = createToolDefinitions(service).find((entry) => entry.name === 'milestone_init_project');

@@ -20,6 +20,7 @@ const copy = {
   commitMessage: ['Commit message', '提交说明'],
   branch: ['Branch', '分支'], date: ['Committed at', '提交时间'], hash: ['Record hash', '记录哈希'],
   provenance: ['Provenance & environment', '溯源与环境详情'], telemetry: ['Session cost', '会话开销'],
+  steps: ['{count} DSH steps', 'DSH {count} 步'],
   missing: ['The requested record is not in this archive.', '当前归档中没有要定位的记录。'],
   back: ['← Back to search results', '← 返回筛选结果'],
   runs: ['Primary', '主指标'], notebook: ['Experiment logbook', '实验记录簿'], untitled: ['No commit summary', '无提交摘要'],
@@ -311,6 +312,7 @@ export function createRecordArchive(React) {
       const tel = r.cumulative_telemetry ?? r.telemetry;
       const telSummary = tel && [
         Number.isFinite(tel.turns) ? `${tel.turns} turns` : null,
+        Number.isFinite(tel.steps) ? label('steps', { count: tel.steps }) : null,
         Number.isFinite(tel.tokens) ? `${tel.tokens} tok` : null,
         Number.isFinite(tel.elapsed_ms) ? `${(tel.elapsed_ms / 60000).toFixed(1)} min` : null,
       ].filter(Boolean).join(' · ');

@@ -1,34 +1,36 @@
 /**
  * Session telemetry used by two consumers: the evaluation records (a snapshot
  * taken when a run finishes) and the panel's session-log backfill (so records
- * written before telemetry existed still plot against turns/tokens/time).
+ * written before telemetry existed still plot against turns/steps/tokens/time).
  *
  * Everything here takes plain data — a `createdAt` and a list of session events
  * shaped `{ type, time, data }` — so the maths is testable without a live Host.
  */
 
 /**
- * Fold one session's events into turns and token totals.
+ * Fold one session's events into turns, started steps, and token totals.
  *
  * @param {readonly { type: string, data?: any }[]} events
- * @returns {{ turns: number, tokens: number }}
+ * @returns {{ turns: number, steps: number, tokens: number }}
  */
 export function foldEvents(events) {
-  let turns = 0;
-  let tokens = 0;
-  for (const event of events || []) {
-    if (!event) continue;
-    if (event.type === 'turn/start') {
-      turns += 1;
-      continue;
-    }
-    if (event.type !== 'assistant/message') continue;
-    const usage = event.data?.usage;
-    if (!usage) continue;
+  const counters = emptyCounters();
+  for (const event of events || []) countEvent(counters, event);
+  return counters;
+}
+
+const emptyCounters = () => ({ turns: 0, steps: 0, tokens: 0 });
+
+function countEvent(counters, event) {
+  if (event?.type === 'turn/start') counters.turns++;
+  else if (event?.type === 'step/start') counters.steps++;
+  else if (event?.type === 'assistant/message' && event.data?.usage) {
+    const usage = event.data.usage;
     const total = usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-    if (Number.isFinite(total)) tokens += total;
-  }
-  return { turns, tokens };
+    if (!Number.isFinite(total)) return false;
+    counters.tokens += total;
+  } else return false;
+  return true;
 }
 
 /**
@@ -37,11 +39,10 @@ export function foldEvents(events) {
  * @param {{ createdAt: number, events: readonly any[], now?: number }} input
  */
 export function summarizeSession({ createdAt, events, now = Date.now() }) {
-  const { turns, tokens } = foldEvents(events);
+  const counters = foldEvents(events);
   const elapsedMs = Number.isFinite(createdAt) ? Math.max(0, now - createdAt) : null;
   return {
-    turns,
-    tokens,
+    ...counters,
     elapsed_ms: elapsedMs,
     token_source: 'session',
     captured_at: new Date(now).toISOString(),
@@ -56,29 +57,12 @@ export function summarizeSession({ createdAt, events, now = Date.now() }) {
  */
 export function sessionSamples({ createdAt, events }) {
   const samples = [];
-  let turns = 0;
-  let tokens = 0;
+  const counters = emptyCounters();
   for (const event of events || []) {
-    if (!event) continue;
-    let changed = false;
-    if (event.type === 'turn/start') {
-      turns += 1;
-      changed = true;
-    } else if (event.type === 'assistant/message') {
-      const usage = event.data?.usage;
-      if (usage) {
-        const total = usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-        if (Number.isFinite(total)) {
-          tokens += total;
-          changed = true;
-        }
-      }
-    }
-    if (!changed) continue;
+    if (!countEvent(counters, event)) continue;
     samples.push({
       at: Number(event.time) || 0,
-      turns,
-      tokens,
+      ...counters,
       elapsed_ms: Number.isFinite(createdAt) ? Math.max(0, (Number(event.time) || 0) - createdAt) : null,
     });
   }

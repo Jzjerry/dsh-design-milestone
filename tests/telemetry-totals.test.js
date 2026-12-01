@@ -17,6 +17,15 @@ test('interleaved Session counters accumulate only new work, field by field', ()
   assert.equal(rows[0].cumulative_telemetry, undefined);
 });
 
+test('steps accumulate across sessions without treating missing counters as zero', () => {
+  const stepsAxis = TELEMETRY_AXES.find(axis => axis.field === 'steps');
+  const stepRows = rows.map((record, i) => ({ ...record, telemetry: { ...record.telemetry, steps: [3, 2, 6, undefined, 4][i] } }));
+  assert.deepEqual(withTelemetryTotals(stepRows).map(r => r.cumulative_telemetry.steps), [3, 5, 8, undefined, 10]);
+  for (const build of [buildSeries, buildScatter]) {
+    assert.deepEqual(build(stepRows, stepsAxis, { key: 'y' }).map(p => p.x), [3, 8, 10]);
+  }
+});
+
 test('both charts retain earlier and unplottable contributions in the displayed points', () => {
   for (const build of [buildSeries, buildScatter]) {
     const values = (rows, axis) => build(rows, axis, { key:'y' }).map(p => p.x);

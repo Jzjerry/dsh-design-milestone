@@ -30,6 +30,7 @@ export const TELEMETRY_AXES = [
     unit: 'min',
     category: 'dsh',
   },
+  { key: '__steps__', labelKey: 'axis.steps', source: 'telemetry', field: 'steps', unit: '', category: 'dsh' },
 ];
 
 /** Seven characters, the same prefix the panel prints next to each record. */

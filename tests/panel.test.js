@@ -21,7 +21,7 @@ import {
 import { foldEvents, sampleAt, sessionSamples, summarizeSession } from '../src/host/telemetry.js';
 import { MESSAGES, hasMessage, normalizeLocale, translate } from '../src/shared/i18n.js';
 
-test('rightbar body and title use the tab implementation ID, not its kind', async () => {
+test('Milestone registers its branded sidebar tab without a composer button', async () => {
   let bundle;
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
   runInNewContext(source, {
@@ -31,9 +31,8 @@ test('rightbar body and title use the tab implementation ID, not its kind', asyn
   });
   let tab;
   const slots = new Map();
-  const open = [];
   const React = {
-    createElement: (type, props) => ({ type, props }),
+    createElement: (type, props, ...children) => ({ type, props, children }),
     useState: () => [true],
     useEffect() {},
     useRef: () => ({ current: null }),
@@ -41,18 +40,20 @@ test('rightbar body and title use the tab implementation ID, not its kind', asyn
   bundle.factory(() => React).apply({
     effect: callback => callback(),
     sidebarRightTabs: { register: definition => { tab = definition; } },
-    sidebarRight: { openTab: kind => open.push(kind) },
-    slots: {
-      register: (options, view) => slots.set(options.name, { options, view }),
-      inject: (_owner, callback) => callback(),
-    },
+    slots: { register: (options, view) => slots.set(options.name, { options, view }) },
   });
   assert.notEqual(tab.id, tab.kind);
   for (const name of ['sidebar.right.pane.tab', 'sidebar.right.pane.tab.title']) {
     assert.equal(slots.get(name).options.key, tab.id);
   }
-  slots.get('conversation.composer.dock').view().props.onClick();
-  assert.deepEqual(open, [tab.kind]);
+  const icon = tab.guide[0].icon({ size: 26 }).props;
+  assert.equal(icon.width, 26);
+  assert.match(icon.src, /^data:image\/svg\+xml[;,]/);
+  const [header, contents] = icon.src.split(/,(.*)/s);
+  const decoded = header.endsWith(';base64') ? Buffer.from(contents, 'base64').toString('utf8') : decodeURIComponent(contents);
+  assert.equal(decoded.trim(), (await readFile(new URL('../icon.svg', import.meta.url), 'utf8')).trim());
+  assert.equal(slots.get('sidebar.right.pane.tab.title').view().children[0].type, tab.guide[0].icon);
+  assert.equal(slots.has('conversation.composer.dock'), false);
 });
 
 test('panel uses the authenticated Connection, and only resolves existing Agents', async () => {
@@ -212,28 +213,36 @@ test('metric names and units ship in both languages', () => {
   assert.equal(hasMessage('zh', 'metric.unknown_metric'), false);
 });
 
-test('telemetry folds turns and tokens, and samples the past', () => {
+test('telemetry counts step starts independently of turns and samples the past', () => {
   const events = [
     { type: 'turn/start', time: 1000, data: { turn: 1 } },
+    { type: 'step/start', time: 1100, data: { turn: 1, step: 1 } },
     { type: 'assistant/message', time: 2000, data: { usage: { inputTokens: 100, outputTokens: 40 } } },
+    { type: 'step/end', time: 2050, data: { turn: 1, step: 1 } },
+    { type: 'step/start', time: 2080, data: { turn: 1, step: 2 } },
     { type: 'turn/end', time: 2100, data: { turn: 1 } },
     { type: 'turn/start', time: 3000, data: { turn: 2 } },
+    { type: 'step/start', time: 3100, data: { turn: 2, step: 1 } },
     { type: 'assistant/message', time: 4000, data: { usage: { totalTokens: 200 } } },
   ];
-  assert.deepEqual(foldEvents(events), { turns: 2, tokens: 340 });
+  assert.deepEqual(foldEvents(events), { turns: 2, steps: 3, tokens: 340 });
 
   const summary = summarizeSession({ createdAt: 0, events, now: 9000 });
   assert.equal(summary.turns, 2);
+  assert.equal(summary.steps, 3);
   assert.equal(summary.tokens, 340);
   assert.equal(summary.elapsed_ms, 9000);
   assert.equal(summary.token_source, 'session');
 
   const samples = sessionSamples({ createdAt: 0, events });
-  assert.deepEqual(samples.map(sample => [sample.at, sample.turns, sample.tokens]), [
-    [1000, 1, 0],
-    [2000, 1, 140],
-    [3000, 2, 140],
-    [4000, 2, 340],
+  assert.deepEqual(samples.map(sample => [sample.at, sample.turns, sample.steps, sample.tokens]), [
+    [1000, 1, 0, 0],
+    [1100, 1, 1, 0],
+    [2000, 1, 1, 140],
+    [2080, 1, 2, 140],
+    [3000, 2, 2, 140],
+    [3100, 2, 3, 140],
+    [4000, 2, 3, 340],
   ]);
   assert.equal(sampleAt(samples, 2500).tokens, 140);
   assert.equal(sampleAt(samples, 5000).tokens, 340);

@@ -71,7 +71,9 @@ export function apply(ctx, config = {}) {
       if (live) return live;
       if (!sessionQuery?.readSession) return null;
       const snapshot = await sessionQuery.readSession(sessionId);
-      return { createdAt: snapshot?.session?.createdAt, events: snapshot?.events ?? [] };
+      if (!snapshot) return null;
+      // Match live ownEvents(): inherited work belongs to the parent Session.
+      return { createdAt: snapshot.session?.createdAt, events: snapshot.events.slice(snapshot.inheritedEventCount) };
     },
     resolveWorkingDirectory: async (agent) => {
       if (workingDirectory?.ensure) return workingDirectory.ensure(agent);

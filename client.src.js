@@ -10,6 +10,7 @@ import {
   Tooltip,
 } from 'chart.js';
 import zoomPlugin from 'chartjs-plugin-zoom';
+import icon from './icon.svg';
 import { createPlot } from './src/shared/plot-view.js';
 import { createWorkspace } from './src/shared/workspace.js';
 import { emptyScope, fetchSnapshot, snapshotFailure } from './src/shared/snapshot-transport.js';
@@ -77,17 +78,6 @@ window.__ModuleLoader__.load({
       name: { fontWeight: 650, fontSize: 14 },
       empty: { opacity: 0.7, lineHeight: 1.6 },
       error: { color: 'var(--dsw-alias-state-error-primary, #c0392b)', lineHeight: 1.6 },
-      button: {
-        alignSelf: 'flex-start',
-        fontSize: 11,
-        fontWeight: 550,
-        padding: '4px 10px',
-        borderRadius: 6,
-        border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.35))',
-        background: 'var(--dsw-alias-bg-layer-1, transparent)',
-        color: 'inherit',
-        cursor: 'pointer',
-      },
     };
 
     function useSnapshot(sessionId, scope) {
@@ -158,38 +148,19 @@ window.__ModuleLoader__.load({
       return h(Workspace, { key: sessionId, data, t, scope, setScope, failure, loading: state.loading, stale: state.stale });
     }
 
+    function MilestoneIcon({ size = 14, className } = {}) {
+      return h('img', { src: icon, width: size, height: size, className, alt: '', 'aria-hidden': true });
+    }
+
     function Title() {
-      return h('span', null, 'Milestone');
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+        h(MilestoneIcon), 'Milestone');
     }
-
-    function OpenButton() {
-      const [available, setAvailable] = React.useState(false);
-      React.useEffect(() => setAvailable(true), []);
-      return h(
-        'button',
-        {
-          type: 'button',
-          style: styles.button,
-          disabled: !available,
-          onClick: () => openPanel(),
-        },
-        'Milestone',
-      );
-    }
-
-    let openPanel = () => {};
 
     return {
-      inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
+      inject: ['slots', 'sidebarRightTabs', 'locale'],
       apply(ctx) {
         localeService = ctx.locale ?? null;
-        openPanel = () => {
-          try {
-            ctx.sidebarRight.openTab(KIND);
-          } catch (error) {
-            console.error('milestone: could not open panel', error);
-          }
-        };
 
         ctx.effect(() =>
           ctx.sidebarRightTabs.register({
@@ -203,6 +174,7 @@ window.__ModuleLoader__.load({
                 id: 'milestone-panel',
                 order: 20,
                 title: () => 'Milestone',
+                icon: MilestoneIcon,
                 description: () => 'Version metrics, trust tiers and the Pareto frontier',
               },
             ],
@@ -214,11 +186,6 @@ window.__ModuleLoader__.load({
         );
         ctx.effect(() =>
           ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: ID }, Title),
-        );
-        ctx.effect(() =>
-          ctx.slots.inject('conversation.composer.dock', () =>
-            ctx.slots.register({ name: 'conversation.composer.dock', id: 'milestone-open', order: 30 }, OpenButton),
-          ),
         );
       },
     };

@@ -1,4 +1,4 @@
-const fields = ['turns', 'tokens', 'elapsed_ms'];
+const fields = ['turns', 'steps', 'tokens', 'elapsed_ms'];
 
 /**
  * Records must already be in the selected scope's commit order. Each sample is
@@ -9,7 +9,7 @@ const fields = ['turns', 'tokens', 'elapsed_ms'];
  */
 export function withTelemetryTotals(records) {
   const highWater = new Map();
-  const sum = { turns: 0, tokens: 0, elapsed_ms: 0 };
+  const sum = Object.fromEntries(fields.map(field => [field, 0]));
   return records.map(record => {
     const id = record.session_id || null;
     const previous = highWater.get(id) || {};
