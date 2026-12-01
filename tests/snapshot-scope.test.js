@@ -28,7 +28,7 @@ test('tool writes and panel transport read the same session through the Connecti
   await repo.git('add', '-A');
   assert.equal((await repo.git('commit', '-m', 'track fixture evaluator')).code, 0);
   const tool = createToolDefinitions(service, { version: 'test' }).find(t => t.name === 'milestone_run_eval');
-  const run = agent => tool.execute({ hypothesis: `measurement by ${agent.id}` }, { agent });
+  const run = agent => tool.execute({ hypothesis: `measurement by ${agent.id}`, wait: true }, { agent });
   const a = (await run(alice)).record;
   await repo.write('dirty.js', 'const x = 1;\n');
   const b = (await run(bob)).record;

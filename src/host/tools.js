@@ -149,7 +149,12 @@ export function createToolDefinitions(service, meta) {
           },
           async_worktree: {
             type: 'boolean',
-            description: 'Return immediately with a run_id and continue in the background (default false).',
+            description: 'Legacy alias of wait=false; prefer wait.',
+          },
+          wait: {
+            type: 'boolean',
+            description:
+              'Block until the run finishes and return its record. Default false: the run continues in the background and this call returns a run_id immediately, so a long pipeline never stalls the turn. Poll with milestone_query_and_branch action="get_run".',
           },
           timeout_sec: { type: 'number', description: 'Override the pipeline timeout for this run.' },
         },
@@ -163,7 +168,7 @@ export function createToolDefinitions(service, meta) {
               hypothesis: stringArg(args.hypothesis, 'hypothesis'),
               commitMessage: optionalString(args.commit_message),
               commitPaths: Array.isArray(args.commit_paths) ? args.commit_paths.map(String) : undefined,
-              asyncWorktree: args.async_worktree === true,
+              background: args.wait !== true && args.async_worktree !== false,
               timeoutSec: typeof args.timeout_sec === 'number' ? args.timeout_sec : undefined,
             },
             { agent: exec.agent, signal: exec.signal },
@@ -281,7 +286,7 @@ export const SYSTEM_PROMPT = `## Milestone loop
 This repository tracks version metrics with Milestone.
 
 1. Never edit protected baseline files (constraints, testbenches, benchmark and evaluation scripts); the tool guard rejects those writes.
-2. After changing source code, call milestone_run_eval with a hypothesis. Do not report metric numbers you did not receive from that tool.
+2. After changing source code, call milestone_run_eval with a hypothesis. It returns a run_id immediately and keeps working in the background; poll action="get_run" until the run succeeds or fails. Do not report metric numbers you did not receive from that tool.
 3. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
 4. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
 5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
@@ -331,7 +336,14 @@ function renderStage(value) {
 }
 
 function renderRun(value) {
-  return `run ${value.run_id}: ${value.status}`;
+  if (value.status === 'running' || value.background === true) {
+    return [
+      `run ${value.run_id}: started in the background; this turn is not blocked.`,
+      value.poll,
+      value.note,
+    ].filter(Boolean).join('\n');
+  }
+  return value.summary ?? `run ${value.run_id}: ${value.status}`;
 }
 
 function renderQuery(value) {

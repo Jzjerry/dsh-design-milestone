@@ -51,8 +51,11 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
    never overwritten.
 2. Commit the generated evaluation script (a worktree contains only tracked
    files).
-3. After each change, the Agent calls `milestone_run_eval` with its hypothesis
-   and receives the measured values.
+3. After each change, the Agent calls `milestone_run_eval` with its hypothesis and
+   gets a `run_id` back immediately: the pipeline keeps running in the background,
+   so a slow build never blocks the conversation. `milestone_query_and_branch`
+   with `action="get_run"` returns the run's state and, once it succeeds, its
+   record. Pass `wait: true` only when a caller genuinely needs the value inline.
 4. When progress stalls, query the Pareto frontier and branch from the best
    record.
 

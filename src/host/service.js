@@ -485,7 +485,13 @@ export class MilestoneService {
     this.cacheMatcher(agent, context.git.root, schema);
 
     const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
-    const shouldWait = args.asyncWorktree !== true;
+    // `background` is the default at the tool boundary: the caller must not be
+    // blocked by a long pipeline. `asyncWorktree` is the legacy alias.
+    const shouldWait = args.background !== true && args.asyncWorktree !== true;
+    // A background run must not inherit the tool call's abort signal: that
+    // signal is tied to the call, not to the work the run keeps doing.
+    const runSignal = shouldWait ? signal : undefined;
+    const startedMs = Date.now();
     const promise = this.executeRun({
       runId,
       context,
@@ -495,9 +501,21 @@ export class MilestoneService {
       args,
       agent,
       sessionId,
-      signal,
+      signal: runSignal,
     }).catch(async (error) => {
       this.activeRuns.delete(runId);
+      // A background failure must be readable: otherwise the run would stay
+      // 'running' in the journal forever and a poller would wait on nothing.
+      const recorded = context.journal.index().runs.get(runId);
+      if (!recorded || recorded.status !== 'failed') {
+        await context.journal.append('run.finished', {
+          run_id: runId,
+          status: 'failed',
+          reason: 'RUN_FAILED',
+          message: String(error?.message ?? error).slice(0, 500),
+          duration_sec: (Date.now() - startedMs) / 1000,
+        }).catch(() => {});
+      }
       throw error;
     }).finally(() => {
       this.activeRuns.delete(runId);
@@ -516,7 +534,9 @@ export class MilestoneService {
     return {
       run_id: runId,
       status: 'running',
-      note: 'The evaluation continues in the background. Query it with action="get_run".',
+      background: true,
+      poll: `Call milestone_query_and_branch with action="get_run" and run_id="${runId}" to read the outcome.`,
+      note: 'The evaluation continues without blocking this turn; read the record once the run succeeds.',
     };
   }
 
@@ -928,9 +948,21 @@ export class MilestoneService {
   async getRun(args, { agent }) {
     const { index } = await this.projectState(agent);
     const run = index.runs.get(args.runId);
-    if (!run) fail(ErrorCode.RUN_NOT_FOUND, `Unknown run '${args.runId}'`, { known: [...index.runs.keys()].slice(-10) });
+    if (!run) {
+      // The run is registered in memory before its first journal event, so an
+      // immediate poll must report it instead of RUN_NOT_FOUND.
+      const active = this.activeRuns.get(args.runId);
+      if (active) return { run_id: args.runId, status: 'running', active: true, started_at: active.startedAt };
+      fail(ErrorCode.RUN_NOT_FOUND, `Unknown run '${args.runId}'`, { known: [...index.runs.keys()].slice(-10) });
+    }
     const active = this.activeRuns.has(args.runId);
-    return { ...run, active };
+    // A succeeded run answers with its record, so one poll is enough.
+    const stored = run.record_id ? index.records.get(run.record_id) : null;
+    return {
+      ...run,
+      active,
+      ...(stored ? { record: summarizeRecord(stored, index.annotations.get(stored.record_id) ?? []) } : {}),
+    };
   }
 
   /**

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { MilestoneService } from '../src/host/service.js';
+import { createToolDefinitions } from '../src/host/tools.js';
 import { makeExec, makeRepo, silentLogger } from './helpers.js';
 
 const AGENT = { id: 'session_test' };
@@ -252,6 +253,72 @@ test('staging refuses an identical definition or a stale baseline', async () => 
     (error) => error.code === 'INVALID_ARGUMENT',
   );
 });
+
+test('the eval tool returns a run_id immediately instead of stalling the turn', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  // A pipeline that takes clearly longer than the tool call must not block it.
+  await repo.write('scripts/milestone/eval.mjs', [
+    "import { spawnSync } from 'node:child_process';",
+    "spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 600)']);",
+    "console.log('{}');",
+  ].join('\n'));
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'slow eval');
+
+  const definitions = createToolDefinitions(service, { version: '0.1.0' });
+  const runTool = definitions.find((definition) => definition.name === 'milestone_run_eval');
+  const startedAt = Date.now();
+  const started = await runTool.execute({ hypothesis: 'A slow pipeline must not block the tool call' }, { agent: AGENT });
+  const elapsed = Date.now() - startedAt;
+
+  assert.equal(started.status, 'running');
+  assert.equal(started.background, true);
+  assert.match(started.poll, /get_run/);
+  assert.ok(elapsed < 500, `the tool call blocked for ${elapsed} ms`);
+
+  const settled = await waitForRun(service, started.run_id);
+  assert.ok(settled.status === 'succeeded' || settled.status === 'failed');
+});
+
+test('wait: true still returns the finished record synchronously', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  const definitions = createToolDefinitions(service, { version: '0.1.0' });
+  const runTool = definitions.find((definition) => definition.name === 'milestone_run_eval');
+  const result = await runTool.execute(
+    { hypothesis: 'A caller that wants the value may still wait', wait: true },
+    { agent: AGENT },
+  );
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.record.trust_level, 'VERIFIED');
+});
+
+test('a background failure is recorded and readable through get_run', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await repo.write('scripts/milestone/eval.mjs', 'process.exit(4);\n');
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'break the eval script');
+
+  const definitions = createToolDefinitions(service, { version: '0.1.0' });
+  const runTool = definitions.find((definition) => definition.name === 'milestone_run_eval');
+  const started = await runTool.execute({ hypothesis: 'The background run is expected to fail' }, { agent: AGENT });
+  const settled = await waitForRun(service, started.run_id);
+  assert.equal(settled.status, 'failed');
+  assert.equal(settled.active, false);
+});
+
+/** Poll one run until it settles, the way an Agent would. */
+async function waitForRun(service, runId, timeoutMs = 8000) {
+  const started = Date.now();
+  for (;;) {
+    const state = await service.getRun({ runId }, { agent: AGENT });
+    if (state.status !== 'running' || (!state.active && state.status === 'running')) return state;
+    if (Date.now() - started > timeoutMs) return state;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+}
 
 test('an uncommitted change outside the pinned commit taints the run', async () => {
   const { repo, service } = await setup();
