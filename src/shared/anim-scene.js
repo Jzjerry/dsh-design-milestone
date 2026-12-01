@@ -1,5 +1,5 @@
 import { formatTick, niceScale, shortCommit } from './chart-math.js';
-import { deltaTone, eligibleRecord, frontier2d, sessionSwatch } from './chart-presentation.js';
+import { buildCandles, buildVolumes, deltaTone, eligibleRecord, formatPercent, frontier2d, movingAverage, sessionSwatch } from './chart-presentation.js';
 
 const firstLine = (text) => String(text || '').split('\n')[0].trim();
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -137,6 +137,9 @@ export function buildAnimScene({
   showBest = true,
   showFrontier = true,
   showPath = false,
+  showVolume = false,
+  showMa = false,
+  marketPalette = 'intl',
   colorSessions = false,
   palette = {},
   labels = {},
@@ -154,6 +157,10 @@ export function buildAnimScene({
   const yScale = buildNumericScale(points.map((p) => p.y), { log: yLog, isTime: yMeta?.source === 'time', grace: 0.1 });
 
   const ptToStep = new Map(orderIndices.map((ptIdx, stepIdx) => [ptIdx, stepIdx]));
+  const isMarketLine = skin === 'market' && !isScatter;
+  const candles = isMarketLine ? buildCandles(points, { edges, byCommit, goal: goalY, epochBreaks, staleMask }) : [];
+  const volumes = isMarketLine && showVolume ? buildVolumes(points, candles) : [];
+  const ma = isMarketLine && showMa ? movingAverage(points, 5, staleMask) : [];
 
   const steps = [];
   const prefixPoints = [];
@@ -204,7 +211,10 @@ export function buildAnimScene({
     }
 
     const dy = !stale && prevNonStaleY !== null && typeof p.y === 'number' ? p.y - prevNonStaleY : null;
+    const pctBase = prevNonStaleY;
     if (!stale && typeof p.y === 'number' && Number.isFinite(p.y)) prevNonStaleY = p.y;
+    const candle = isMarketLine ? candles[ptIdx] : null;
+    const pct = candle ? candle.pct : (dy !== null && pctBase !== null && pctBase !== 0 ? (dy / Math.abs(pctBase)) * 100 : null);
 
     steps.push({
       nx,
@@ -220,6 +230,13 @@ export function buildAnimScene({
       sessionColor: colorSessions ? sessionSwatch(rec.session_id) : null,
       deltaText: dy !== null ? fmtSigned(dy) : '',
       deltaTone: dy !== null ? deltaTone(dy, goalY) : 'none',
+      pctText: skin === 'market' ? formatPercent(pct) : '',
+      openNy: candle ? yScale.norm(candle.open) : null,
+      highNy: candle ? yScale.norm(candle.high) : null,
+      lowNy: candle ? yScale.norm(candle.low) : null,
+      candleTone: candle ? candle.tone : 'none',
+      vol: isMarketLine && showVolume ? (volumes[ptIdx] ?? 0) : 0,
+      maNy: isMarketLine && showMa && typeof ma[ptIdx] === 'number' ? yScale.norm(ma[ptIdx]) : null,
       runningBestNy: !stale && bestVal !== null ? yScale.norm(bestVal) : null,
       runningBestText: !stale && bestVal !== null ? fmtVal(bestVal) : '',
       bestStepSoFar: bestStep,
@@ -291,6 +308,9 @@ export function buildAnimScene({
     showBest: Boolean(!isScatter && (byCommit || xMeta?.source === 'time') && showBest && goalY !== 'none'),
     showFrontier: Boolean(isScatter && showFrontier && goalX !== 'none' && goalY !== 'none'),
     showPath: Boolean(showPath),
+    showVolume: Boolean(isMarketLine && showVolume),
+    showMa: Boolean(isMarketLine && showMa),
+    marketPalette: marketPalette === 'cn' ? 'cn' : 'intl',
     colorSessions: Boolean(colorSessions),
     palette,
     labels,

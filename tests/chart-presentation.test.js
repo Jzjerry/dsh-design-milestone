@@ -131,7 +131,7 @@ test('theme redraw subscription covers dark mode and custom tokens, releases obs
   assert.equal(released, true);
 });
 
-import { bestSoFar, deltaTone, eligibleRecord, frontier2d, idealCorner, sessionSwatch, SESSION_SWATCHES } from '../src/shared/chart-presentation.js';
+import { bestSoFar, buildCandles, buildVolumes, deltaTone, eligibleRecord, formatPercent, frontier2d, idealCorner, movingAverage, sessionSwatch, SESSION_SWATCHES } from '../src/shared/chart-presentation.js';
 
 const ok = { trust_level: 'VERIFIED', constraints_passed: true };
 const pt = (order, x, y, record = ok) => ({ order, x, y, record });
@@ -214,4 +214,44 @@ test('repeated evaluations on the same commit chain sequentially and feed child 
   ]);
   assert.deepEqual(ordered.map((p) => p.record.record_id), ['c1_r1', 'c1_r2', 'c2_r1']);
   assert.deepEqual(branchEdges(ordered).map((e) => [e.from, e.to]), [[0, 1], [1, 2]]);
+});
+
+test('buildCandles derives DAG-aware OHLC bars, intra-commit wicks, epoch resets and goal-aligned tones', () => {
+  const mk = (order, y, commit_id, extra = {}) => ({ order, x: order, y, record: { commit_id, ...ok, ...extra } });
+  const points = [
+    mk(0, 100, 'c0', { telemetry: { tokens: 1000 } }),
+    mk(1, 80, 'c1', { telemetry: { tokens: 2500 } }),   // improved (minimize) → bull
+    mk(2, 95, 'c1', { telemetry: { tokens: 3000 } }),   // sibling on c1 → creates wick [80..95]
+    mk(3, 120, 'c2', { telemetry: { tokens: 4500 } }),  // epoch break resets open = close = 120 (Doji)
+    mk(4, 90, 'c3', { telemetry: { tokens: 5000 } }),   // branches from c2: 120 → 90 (-25%)
+  ];
+  const candles = buildCandles(points, {
+    byCommit: true,
+    edges: [{ from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 }, { from: 3, to: 4 }],
+    goal: 'minimize',
+    epochBreaks: [3],
+    staleMask: [true, true, true, false, false],
+  });
+  assert.equal(candles[0].open, 100);
+  assert.equal(candles[0].tone, 'flat');
+  assert.equal(candles[1].open, 100);
+  assert.equal(candles[1].close, 80);
+  assert.equal(candles[1].high, 100);
+  assert.equal(candles[1].low, 80);
+  assert.equal(candles[1].tone, 'good');
+  assert.equal(formatPercent(candles[1].pct), '−20.0%');
+  assert.equal(candles[2].low, 80); // intra-commit sibling wick
+  assert.equal(candles[3].open, 120); // epoch cut resets open to close
+  assert.equal(candles[3].tone, 'flat');
+  assert.equal(candles[4].open, 120);
+  assert.equal(candles[4].close, 90);
+  assert.equal(candles[4].tone, 'good');
+  assert.equal(formatPercent(candles[4].pct), '−25.0%');
+
+  const vols = buildVolumes(points, candles);
+  assert.equal(vols.length, 5);
+  assert.ok(vols.every((v) => v > 0 && v <= 1));
+
+  const ma = movingAverage(points, 3, [true, true, true, false, false]);
+  assert.deepEqual(ma, [null, null, null, null, 105]);
 });

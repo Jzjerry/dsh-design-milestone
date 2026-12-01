@@ -49,13 +49,13 @@ test('overlayPlugin draws graticule, step envelope, 2D frontier and selection ma
     { x: 210, y: 50, skip: false },
   ];
 
-  for (const skin of ['native', 'lab', 'paper']) {
+  for (const skin of ['native', 'lab', 'paper', 'market']) {
     for (const mode of ['line', 'scatter']) {
       const texts = [];
-      let strokes = 0, rects = 0;
+      let strokes = 0, rects = 0, fills = 0;
       const ctx = {
         save() {}, restore() {}, beginPath() {}, closePath() {}, clip() {}, rect() {},
-        strokeRect() { rects++; }, fillRect() {},
+        strokeRect() { rects++; }, fillRect() { fills++; },
         moveTo() {}, lineTo() {}, arc() {}, stroke() { strokes++; }, fill() {},
         setLineDash() {}, measureText: (s) => ({ width: s.length * 6 }),
         fillText(s) { texts.push(s); },
@@ -71,6 +71,18 @@ test('overlayPlugin draws graticule, step envelope, 2D frontier and selection ma
             msOverlay: {
               skin, pal, mode, path: [0, 1, 2, 3], showPath: false, step: true,
               best: [50, 90, 90, 120], bestIndex: mode === 'line' ? 3 : -1, frontier: [0, 1, 3],
+              candles: [
+                { open: 50, close: 50, high: 50, low: 50, tone: 'flat' },
+                { open: 50, close: 90, high: 95, low: 50, tone: 'good' },
+                { open: 90, close: 75, high: 90, low: 70, tone: 'bad' },
+                { open: 75, close: 120, high: 120, low: 75, tone: 'good' },
+              ],
+              volumes: [0.2, 0.8, 0.5, 1.0],
+              ma: [null, 70, 71.7, 95],
+              kinds: ['plain', 'plain', 'tainted', 'fail'],
+              stale: [false, false, false, false],
+              showVolume: true,
+              showMa: true,
               corner: { x: 'left', y: 'top' }, tail: [1, 2, 3], latest: 3, selected: 1,
               cornerText: '{arrow} better',
               labels: { best: mode === 'line' ? 'best 120' : '', latest: mode === 'line' ? '120' : '19fea98' },
@@ -83,6 +95,7 @@ test('overlayPlugin draws graticule, step envelope, 2D frontier and selection ma
       assert.ok(strokes >= 3, `${skin}/${mode} should stroke path + overlays`);
       assert.ok(texts.includes('↖ better'), `${skin}/${mode} should draw ideal corner glyph`);
       if (skin === 'lab') assert.ok(rects >= 2, 'lab draws CRT graticule frame and cursor box');
+      if (skin === 'market' && mode === 'line') assert.ok(fills >= 4, 'market draws candlestick bodies, volume and price tag');
     }
   }
 });

@@ -1,12 +1,14 @@
-export const skins = ['native', 'lab', 'paper'];
+export const skins = ['native', 'lab', 'paper', 'market'];
 export const motions = ['system', 'off', 'light', 'vivid'];
+export const marketPalettes = ['intl', 'cn'];
 const preferences = {
-  skin: {key: 'dsh.milestone.appearance', choices: skins},
-  motion: {key: 'dsh.milestone.motion', choices: motions},
+  skin: { key: 'dsh.milestone.appearance', choices: skins },
+  motion: { key: 'dsh.milestone.motion', choices: motions },
+  marketPalette: { key: 'dsh.milestone.marketPalette', choices: marketPalettes },
 };
 
 export function readPreference(name, storage) {
-  const {key, choices} = preferences[name];
+  const { key, choices } = preferences[name];
   try {
     const value = (storage ?? globalThis.localStorage).getItem(key);
     if (choices.includes(value)) return value;
@@ -14,7 +16,7 @@ export function readPreference(name, storage) {
   return choices[0];
 }
 export function writePreference(name, value, storage) {
-  const {key, choices} = preferences[name];
+  const { key, choices } = preferences[name];
   if (!choices.includes(value)) return;
   try { (storage ?? globalThis.localStorage).setItem(key, value); } catch { /* Optional storage. */ }
 }

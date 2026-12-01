@@ -44,7 +44,8 @@ export const workspaceCss = `
 
 /* Appearance drawer */
 .ms-workspace .ms-customize{padding:9px;border:1px solid var(--ms-line-strong);border-radius:9px;background:var(--ms-surface);box-shadow:0 3px 10px var(--ms-shadow)}
-.ms-workspace .ms-looks,.ms-workspace .ms-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.ms-workspace .ms-looks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.ms-workspace .ms-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .ms-workspace .ms-looks button{--preview-accent:var(--ms-accent);min-width:0;position:relative;display:grid;gap:5px;justify-items:start;border:1px solid var(--ms-line-strong);border-radius:7px;background:var(--ms-base);color:var(--ms-ink);text-align:start;padding:5px;overflow-wrap:anywhere}
 .ms-workspace .ms-looks button:hover{border-color:var(--preview-accent)}
 .ms-workspace .ms-looks button[aria-pressed=true]{border-color:var(--preview-accent);outline:2px solid var(--preview-accent);outline-offset:-2px}
@@ -52,6 +53,7 @@ export const workspaceCss = `
 .ms-workspace .ms-looks b{font-size:10.5px;line-height:1.25}
 .ms-workspace .ms-looks [data-preview=lab]{--preview-accent:#2fb872;font-family:${MONO}}
 .ms-workspace .ms-looks [data-preview=paper]{--preview-accent:#b82934;font-family:Georgia,ui-serif,serif}
+.ms-workspace .ms-looks [data-preview=market]{--preview-accent:#f0b90b;font-family:${MONO}}
 .ms-workspace .ms-motion{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;margin-top:8px;font-size:11px}
 .ms-workspace .ms-motion select{padding:3px 7px;border:1px solid var(--ms-line-strong);border-radius:5px;background:var(--ms-base)}
 .ms-workspace .ms-customize small{display:block;margin-top:5px;color:var(--ms-muted);font-size:10.5px}
@@ -148,5 +150,35 @@ export const workspaceCss = `
   height:52%;margin-top:11px;border:0;border-radius:4px 8px 3px 6px;
   background:linear-gradient(100deg,rgba(255,225,77,.78),rgba(255,218,55,.5));
 }
+
+/* ── Trading desk: obsidian financial terminal ────────────────────────── */
+.ms-workspace[data-skin=market]{
+  --ms-ink:#d1d4dc;--ms-muted:#787b86;--ms-accent:#f0b90b;--ms-surface:#131722;--ms-raised:#1e222d;
+  --ms-line:#242834;--ms-line-strong:#363a45;--ms-base:#0b0e11;
+  --ms-tint:#131722;--ms-accent-soft:rgba(240,185,11,.14);--ms-shadow:rgba(0,0,0,.6);
+  font-family:${MONO};font-variant-numeric:tabular-nums;gap:8px;padding:10px;
+  background:#0b0e11;color:var(--ms-ink);
+}
+.ms-workspace[data-skin=market] .ms-top{
+  padding:7px 9px;border:1px solid #242834;border-radius:4px;background:#131722;
+}
+.ms-workspace[data-skin=market] .ms-mark{
+  border:1px solid #f0b90b66;border-radius:3px;background:#1e222d;color:#f0b90b;
+}
+.ms-workspace[data-skin=market] .ms-edition{color:#f0b90b;letter-spacing:.12em}
+.ms-workspace[data-skin=market] .ms-byline strong{font-size:13px;color:#f7f8fa}
+.ms-workspace[data-skin=market] .ms-scope,.ms-workspace[data-skin=market] .ms-info>summary,.ms-workspace[data-skin=market] .ms-gear{
+  border-color:#2a2e39;border-radius:3px;background:#1e222d;color:#b2b5be;
+}
+.ms-workspace[data-skin=market] .ms-scope button{border-radius:2px;font-size:10px;text-transform:uppercase;color:#787b86}
+.ms-workspace[data-skin=market] .ms-scope button[aria-pressed=true]{background:#2b313f;color:#f0b90b}
+.ms-workspace[data-skin=market] .ms-info-pop,.ms-workspace[data-skin=market] .ms-customize{background:#131722;border-color:#363a45;border-radius:4px}
+.ms-workspace[data-skin=market] .ms-info-pop code{background:#0b0e11;border-color:#2a2e39;color:#f0b90b}
+.ms-workspace[data-skin=market] .ms-looks button{background:#0b0e11;border-color:#2a2e39;border-radius:4px;color:#d1d4dc}
+.ms-workspace[data-skin=market] .ms-motion select{background:#0b0e11;border-color:#363a45;border-radius:3px;color:#d1d4dc}
+.ms-workspace[data-skin=market] .ms-nav{border-bottom:1px solid #242834;background:#131722;border-radius:4px 4px 0 0}
+.ms-workspace[data-skin=market] .ms-nav button{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:#787b86}
+.ms-workspace[data-skin=market] .ms-nav button[aria-pressed=true]{color:#f0b90b}
+.ms-workspace[data-skin=market] .ms-track::before{border-bottom:2px solid #f0b90b}
 @media(prefers-reduced-motion:reduce){.ms-workspace *,.ms-workspace *::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 `;

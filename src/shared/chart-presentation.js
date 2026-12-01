@@ -241,3 +241,114 @@ export function idealCorner(goalX, goalY) {
   if (!known(goalX) || !known(goalY)) return null;
   return { x: goalX === 'maximize' ? 'right' : 'left', y: goalY === 'maximize' ? 'top' : 'bottom' };
 }
+
+/**
+ * Derive honest OHLC candles from plotted commit history.
+ *
+ * Open comes from the DAG parent (or previous point) within the same metric
+ * epoch; High/Low span Open, Close, and any sibling evaluations on the same
+ * commit so repeated runs naturally form wicks without fabricating noise.
+ */
+export function buildCandles(points, { edges = [], byCommit = false, goal = 'none', epochBreaks = [], staleMask = [] } = {}) {
+  if (!points?.length) return [];
+  const cuts = new Set(epochBreaks || []);
+  const parentOf = new Map();
+  if (byCommit && edges?.length) {
+    for (const edge of edges) {
+      if (!parentOf.has(edge.to) && edge.from < edge.to) parentOf.set(edge.to, edge.from);
+    }
+  }
+  // Collect intra-commit range within the same non-cut segment so repeated
+  // evaluations of one commit produce authentic wicks.
+  const commitRange = new Map();
+  let epochId = 0;
+  points.forEach((pt, i) => {
+    if (cuts.has(i)) epochId++;
+    const cid = pt.record?.commit_id || pt.record?.commit;
+    if (!cid || typeof pt.y !== 'number' || !Number.isFinite(pt.y)) return;
+    const key = `${epochId}:${cid}`;
+    const entry = commitRange.get(key) ?? { min: pt.y, max: pt.y };
+    if (pt.y < entry.min) entry.min = pt.y;
+    if (pt.y > entry.max) entry.max = pt.y;
+    commitRange.set(key, entry);
+  });
+
+  epochId = 0;
+  return points.map((pt, i) => {
+    if (cuts.has(i)) epochId++;
+    const close = typeof pt.y === 'number' && Number.isFinite(pt.y) ? pt.y : 0;
+    const prevIdx = cuts.has(i) ? -1 : (parentOf.has(i) ? parentOf.get(i) : i - 1);
+    const sameEpoch = prevIdx >= 0 && Boolean(staleMask?.[prevIdx]) === Boolean(staleMask?.[i]);
+    const open = sameEpoch && typeof points[prevIdx]?.y === 'number' && Number.isFinite(points[prevIdx].y)
+      ? points[prevIdx].y
+      : close;
+    const cid = pt.record?.commit_id || pt.record?.commit;
+    const range = cid ? commitRange.get(`${epochId}:${cid}`) : null;
+    const high = Math.max(open, close, range ? range.max : close);
+    const low = Math.min(open, close, range ? range.min : close);
+    const delta = close - open;
+    const tone = deltaTone(delta, goal);
+    const pct = open !== 0 && Number.isFinite(open) ? (delta / Math.abs(open)) * 100 : null;
+    return { open, close, high, low, delta, tone, pct };
+  });
+}
+
+/**
+ * Normalized [0..1] activity volume per point for the optional candlestick
+ * volume histogram. Uses per-step telemetry tokens/turns delta when available,
+ * falling back to |close - open| movement magnitude.
+ */
+export function buildVolumes(points, candles = []) {
+  if (!points?.length) return [];
+  const readCost = (rec) => {
+    const t = rec?.cumulative_telemetry ?? rec?.telemetry;
+    if (Number.isFinite(t?.tokens)) return t.tokens;
+    if (Number.isFinite(t?.turns)) return t.turns;
+    return null;
+  };
+  const costs = points.map((p) => readCost(p.record));
+  const hasTelemetry = costs.some((c) => c !== null);
+  const raw = points.map((_, i) => {
+    if (hasTelemetry && costs[i] !== null) {
+      let prev = null;
+      for (let j = i - 1; j >= 0; j--) {
+        if (costs[j] !== null) { prev = costs[j]; break; }
+      }
+      return prev !== null ? Math.max(0, costs[i] - prev) : Math.max(0, costs[i]);
+    }
+    const c = candles[i];
+    return c ? Math.abs(c.close - c.open) : 0;
+  });
+  const max = Math.max(...raw, 0);
+  if (max <= 0) return raw.map(() => 0.12);
+  return raw.map((v) => (v <= 0 ? 0.08 : 0.1 + 0.9 * (v / max)));
+}
+
+/** Rolling arithmetic moving average within each non-stale epoch segment. */
+export function movingAverage(points, period = 5, staleMask = []) {
+  const out = new Array(points?.length || 0).fill(null);
+  if (!points?.length || period < 2) return out;
+  const win = [];
+  for (let i = 0; i < points.length; i++) {
+    const y = points[i]?.y;
+    if (staleMask?.[i] || typeof y !== 'number' || !Number.isFinite(y)) {
+      win.length = 0;
+      continue;
+    }
+    win.push(y);
+    if (win.length > period) win.shift();
+    if (win.length >= 2) {
+      let sum = 0;
+      for (let k = 0; k < win.length; k++) sum += win[k];
+      out[i] = sum / win.length;
+    }
+  }
+  return out;
+}
+
+export function formatPercent(pct) {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return '';
+  const abs = Math.abs(pct);
+  const num = abs >= 100 ? abs.toFixed(0) : abs >= 10 ? abs.toFixed(1) : abs.toFixed(2);
+  return `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${num}%`;
+}

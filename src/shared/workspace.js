@@ -3,7 +3,7 @@ import { skins, motions, effectiveMotion, readPreference, writePreference } from
 import { workspaceCss } from './workspace-style.js';
 
 const views = ['line', 'scatter', 'archive'];
-const marks = { native: '◒', lab: '⌖', paper: '¶' };
+const marks = { native: '◒', lab: '⌖', paper: '¶', market: '▮' };
 const reduceQuery = '(prefers-reduced-motion: reduce)';
 
 export function createWorkspace(React, Chart) {
@@ -27,6 +27,18 @@ export function createWorkspace(React, Chart) {
         h('path', { d: 'M17 27 L54 11 L77 11', fill: 'none', stroke: '#ffe14d', strokeWidth: 5, strokeLinecap: 'round', opacity: 0.75 }),
         h('path', { d: 'M17 28 L30 20 L42 23 L55 11 L76 14', fill: 'none', stroke: '#1f43b0', strokeWidth: 1.5, strokeLinecap: 'round' }),
         h('circle', { cx: 55, cy: 11, r: 4.5, fill: 'none', stroke: '#c7303a', strokeWidth: 1.3 }));
+    }
+    if (skin === 'market') {
+      return h('svg', { viewBox: '0 0 84 38', 'aria-hidden': true },
+        h('rect', { x: 1, y: 1, width: 82, height: 36, rx: 3, fill: '#131722', stroke: '#2a2e39', strokeWidth: 1 }),
+        h('path', { d: 'M1 12H83 M1 25H83 M28 1V37 M56 1V37', stroke: '#1e222d', strokeWidth: 0.8 }),
+        h('path', { d: 'M14 20V32 M28 15V29 M42 17V28 M56 8V22 M70 10V20', stroke: '#787b86', strokeWidth: 1 }),
+        h('rect', { x: 11, y: 23, width: 6, height: 6, fill: '#ef5350' }),
+        h('rect', { x: 25, y: 18, width: 6, height: 8, fill: '#26a69a' }),
+        h('rect', { x: 39, y: 20, width: 6, height: 5, fill: '#ef5350' }),
+        h('rect', { x: 53, y: 11, width: 6, height: 9, fill: '#26a69a' }),
+        h('rect', { x: 67, y: 13, width: 6, height: 5, fill: '#26a69a' }),
+        h('path', { d: 'M10 27 L28 22 L42 23 L56 14 L74 13', fill: 'none', stroke: '#f0b90b', strokeWidth: 1.1 }));
     }
     return h('svg', { viewBox: '0 0 84 38', 'aria-hidden': true },
       h('path', { d: 'M6 11H78 M6 20H78 M6 29H78', stroke: 'currentColor', opacity: 0.16 }),
@@ -60,6 +72,7 @@ export function createWorkspace(React, Chart) {
     const [looks, setLooks] = React.useState(false);
     const [skin, setSkin] = usePreference('skin');
     const [motionPref, setMotion] = usePreference('motion');
+    const [marketPalette, setMarketPalette] = usePreference('marketPalette');
     const reduced = useReducedMotion();
     const motion = effectiveMotion(motionPref, reduced);
     const chartPane = React.useRef(null);
@@ -87,7 +100,7 @@ export function createWorkspace(React, Chart) {
       setScope(next);
     };
 
-    return h('section', { className: 'ms-workspace', 'data-skin': skin, 'data-motion': motion, 'aria-label': 'Milestone' },
+    return h('section', { className: 'ms-workspace', 'data-skin': skin, 'data-market-palette': marketPalette, 'data-motion': motion, 'aria-label': 'Milestone' },
       h('style', null, workspaceCss + archiveCss),
       h('header', { className: 'ms-top' },
         h('span', { className: 'ms-mark', 'aria-hidden': true }, marks[skin]),
@@ -128,9 +141,9 @@ export function createWorkspace(React, Chart) {
         }, skin === 'lab' ? `F${idx + 1} ` : '', t('ui.' + v), v === 'archive' && !loading ? ` · ${records.length}` : ''))),
       (failure || loading || !records.length) && h('p', { role: failure ? 'alert' : 'status' }, failure || t(loading ? 'loading' : scope === 'session' ? 'empty.sessionRecords' : 'empty.records')),
       h('section', { hidden: view === 'archive' || loading || !records.length, className: 'ms-pane', ref: chartPane, tabIndex: -1, 'aria-label': t('ui.' + mode) },
-        h(Chart, { data, t, mode, selectedId, onSelect, onDetails, skin, motion, cue })),
+        h(Chart, { data, t, mode, selectedId, onSelect, onDetails, skin, motion, cue, marketPalette, setMarketPalette })),
       h('section', { hidden: view !== 'archive' || loading || !records.length, className: 'ms-pane', 'aria-label': t('ui.archive') },
-        h(Archive, { key: scope, records, metrics: data.metrics, objectives: data.objectives, epochs: data.metric_epochs, frontier, t, selectedId, locate, onShowChart, skin, motion })),
+        h(Archive, { key: scope, records, metrics: data.metrics, objectives: data.objectives, epochs: data.metric_epochs, frontier, t, selectedId, locate, onShowChart, skin, motion, marketPalette })),
     );
   };
 }

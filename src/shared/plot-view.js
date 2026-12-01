@@ -1,5 +1,5 @@
 import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
-import { bestSoFar, branchColor, branchEdges, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, metricEpochs, observeChartTheme, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
+import { bestSoFar, branchColor, branchEdges, buildCandles, buildVolumes, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, formatPercent, frontier2d, idealCorner, metricEpochs, movingAverage, observeChartTheme, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
 import { buildAnimScene } from './anim-scene.js';
 import { createAnimPlayer } from './anim-player.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
@@ -52,7 +52,7 @@ export function createPlot(React, ChartJS) {
   const h = React.createElement;
   const AnimPlayer = createAnimPlayer(React);
 
-  return function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0 }) {
+  return function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0, marketPalette = 'intl', setMarketPalette }) {
     const options = axisOptions(data);
     const xOptions = options.x;
     const yOptions = options.y;
@@ -73,6 +73,8 @@ export function createPlot(React, ChartJS) {
     const [showPath, setShowPath] = React.useState(false);
     const [showBest, setShowBest] = React.useState(true);
     const [showFrontier, setShowFrontier] = React.useState(true);
+    const [showVolume, setShowVolume] = React.useState(false);
+    const [showMa, setShowMa] = React.useState(false);
     const [bySession, setBySession] = React.useState(false);
     const [zoomed, setZoomed] = React.useState(false);
     const [replaying, setReplaying] = React.useState(false);
@@ -135,6 +137,10 @@ export function createPlot(React, ChartJS) {
     const corner = isScatter ? idealCorner(goalX, goalY) : null;
     const pathOrder = isScatter ? history : points.map((_, i) => i);
     const tail = history.slice(-5);
+    const isMarketLine = skin === 'market' && !isScatter;
+    const candles = isMarketLine ? buildCandles(points, { edges, byCommit, goal: goalY, epochBreaks: epochState?.boundaries, staleMask }) : [];
+    const volumes = isMarketLine && showVolume ? buildVolumes(points, candles) : [];
+    const ma = isMarketLine && showMa ? movingAverage(points, 5, staleMask) : [];
     const [themeRevision, setThemeRevision] = React.useState(0);
     React.useEffect(() => observeChartTheme(document, () => setThemeRevision((revision) => revision + 1)), []);
 
@@ -147,7 +153,7 @@ export function createPlot(React, ChartJS) {
     const unitOf = (meta) => (meta ? metricText(t, 'unit', meta) : '');
     const goalGlyph = (goal) => goal === 'minimize' ? t('plot.lower') : goal === 'maximize' ? t('plot.higher') : '';
 
-    const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions, showFrontier,
+    const signature = JSON.stringify([mode, xMeta, yMeta, skin, marketPalette, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, showVolume, showMa, colorSessions, showFrontier,
       points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed, record.baseline_id]),
       epochState?.keys,
       epochX?.keys,
@@ -164,7 +170,7 @@ export function createPlot(React, ChartJS) {
       const canvas = canvasRef.current;
       if (showReplay || !canvas || points.length === 0) return undefined;
       const pal = palette(plotRef.current || canvas);
-      const font = skin === 'lab' ? pal.mono : skin === 'paper' ? pal.hand : pal.font;
+      const font = skin === 'lab' || skin === 'market' ? pal.mono : skin === 'paper' ? pal.hand : pal.font;
       const frontierSet = new Set(frontier);
       const n = history.length;
       const age = new Map(history.map((index, rank) => [index, n > 1 ? rank / (n - 1) : 1]));
@@ -189,13 +195,14 @@ export function createPlot(React, ChartJS) {
       const datasets = [{
         data: points.map(({ x, y, record }, i) => ({ x: columns ? columns.positions[i] : x, y, record })),
         showLine: false,
-        pointRadius: points.map((_, i) => radius(i)),
+        pointRadius: isMarketLine ? 5 : points.map((_, i) => radius(i)),
         pointHoverRadius: 6,
         pointHitRadius: 8,
-        pointStyle: kind.map((k) => (k === 'fail' ? 'crossRot' : 'circle')),
-        pointBackgroundColor: points.map((_, i) => (kind[i] === 'tainted' ? 'transparent' : stroke[i])),
-        pointBorderColor: stroke,
-        pointBorderWidth: kind.map((k) => (k === 'tainted' ? 1.4 : k === 'fail' ? 1.8 : 0)),
+        pointStyle: isMarketLine ? 'circle' : kind.map((k) => (k === 'fail' ? 'crossRot' : 'circle')),
+        pointBackgroundColor: isMarketLine ? 'transparent' : points.map((_, i) => (kind[i] === 'tainted' ? 'transparent' : stroke[i])),
+        pointBorderColor: isMarketLine ? 'transparent' : stroke,
+        pointHoverBorderColor: isMarketLine ? pal.ink : stroke,
+        pointBorderWidth: isMarketLine ? 0 : kind.map((k) => (k === 'tainted' ? 1.4 : k === 'fail' ? 1.8 : 0)),
         pointHoverBorderWidth: 2,
       }];
 
@@ -235,7 +242,7 @@ export function createPlot(React, ChartJS) {
       const prior = previousPoints(points, { xKeys: epochX?.keys, yKeys: epochState?.keys });
       const latestReading = latestIndex >= 0 ? points[latestIndex] : null;
       const bestReading = best.best >= 0 ? points[best.best] : null;
-      const tag = { native: [t('plot.best'), ''], lab: ['BEST ', 'NOW '], paper: [t('plot.bestHand'), t('plot.nowHand')] }[skin] || ['', ''];
+      const tag = { native: [t('plot.best'), ''], lab: ['BEST ', 'NOW '], paper: [t('plot.bestHand'), t('plot.nowHand')], market: [t('plot.ath'), ''] }[skin] || ['', ''];
       const chart = new ChartJS(canvas.getContext('2d'), {
         type: isScatter ? 'scatter' : 'line',
         data: { datasets },
@@ -257,6 +264,13 @@ export function createPlot(React, ChartJS) {
               skin, pal, mode: isScatter ? 'scatter' : 'line', path: pathOrder, showPath, step: historyX && showBest,
               best: best.series, bestIndex: isScatter ? -1 : best.best, frontier, corner, tail, latest: latestIndex, selected: -1,
               showFrontier,
+              candles,
+              volumes,
+              ma,
+              kinds: kind,
+              stale: staleMask,
+              showVolume,
+              showMa,
               epochBreaks: epochState?.boundaries ?? [],
               epochLabel: t('plot.epochChange'),
               edges,
@@ -278,8 +292,8 @@ export function createPlot(React, ChartJS) {
             ),
             tooltip: {
               backgroundColor: pal.tipBg, titleColor: pal.tipInk, bodyColor: pal.tipInk, footerColor: pal.tipInk,
-              borderColor: skin === 'lab' ? pal.trace : skin === 'paper' ? pal.ink : 'transparent', borderWidth: skin === 'native' ? 0 : 1,
-              cornerRadius: skin === 'lab' ? 0 : skin === 'paper' ? 2 : 6, displayColors: false, padding: 8,
+              borderColor: skin === 'lab' ? pal.trace : skin === 'paper' ? pal.ink : skin === 'market' ? pal.grid : 'transparent', borderWidth: skin === 'native' ? 0 : 1,
+              cornerRadius: skin === 'lab' || skin === 'market' ? 0 : skin === 'paper' ? 2 : 6, displayColors: false, padding: 8,
               titleFont: { family: font, size: skin === 'paper' ? 13 : 11, weight: '650' },
               bodyFont: { family: skin === 'paper' ? pal.font : font, size: 11 },
               callbacks: {
@@ -295,7 +309,13 @@ export function createPlot(React, ChartJS) {
                   const value = `${formatValue(item.raw?.y)} ${unitOf(yMeta)}`.trim();
                   const dy = before?.dy;
                   const tone = deltaTone(dy, goalY);
-                  lines.push(dy === null || dy === undefined ? value : `${value}   ${toneArrow[tone]} ${signed(dy)} ${t('chart.since')} ${shortCommit(before.point.record)}`);
+                  const candle = isMarketLine ? candles[item.dataIndex] : null;
+                  const pct = candle ? formatPercent(candle.pct) : '';
+                  const deltaPart = dy === null || dy === undefined ? value : `${value}   ${toneArrow[tone]} ${signed(dy)}${pct ? ` (${pct})` : ''} ${t('chart.since')} ${shortCommit(before.point.record)}`;
+                  lines.push(deltaPart);
+                  if (candle && candle.high !== candle.low) {
+                    lines.push(`O ${formatValue(candle.open)} · H ${formatValue(candle.high)} · L ${formatValue(candle.low)} · C ${formatValue(candle.close)}`);
+                  }
                   if (isScatter) lines.unshift(`${metricText(t, 'metric', xMeta)}: ${formatValue(item.raw?.x)} ${unitOf(xMeta)}`.trim());
                   const flags = [];
                   if (branches.length > 1 && record?.branch) flags.push(`⎇ ${record.branch}`);
@@ -390,12 +410,17 @@ export function createPlot(React, ChartJS) {
           rawDeps: yMeta.rawDeps,
         })
       : null;
-    const dY = strict ? { delta: strict.delta, record: strict.record } : before?.dy != null ? { delta: before.dy, record: before.point.record } : null;
-    const dX = isScatter && before?.dx != null ? { delta: before.dx, record: before.point.record } : null;
+    const dY = strict ? { delta: strict.delta, record: strict.record, base: strict.record?.values?.[activeY] } : before?.dy != null ? { delta: before.dy, record: before.point.record, base: before.point.y } : null;
+    const dX = isScatter && before?.dx != null ? { delta: before.dx, record: before.point.record, base: before.point.x } : null;
     const readX = currentPoint ? currentPoint.x : current ? axisValue(current, xMeta) : null;
     const readY = currentPoint ? currentPoint.y : current?.values?.[activeY] ?? null;
-    const deltaChip = (d, goal) => d && h('span', { className: 'ms-delta', 'data-tone': deltaTone(d.delta, goal), title: `${t('chart.since')} ${hash(d.record)}` },
-      h('i', { 'aria-hidden': true }, toneArrow[deltaTone(d.delta, goal)]), ' ', signed(d.delta), h('small', null, ` ${t('chart.since')} ${hash(d.record)}`));
+    const pctOf = (d) => (skin === 'market' && d && typeof d.base === 'number' && d.base !== 0 ? formatPercent((d.delta / Math.abs(d.base)) * 100) : '');
+    const deltaChip = (d, goal) => {
+      if (!d) return null;
+      const pct = pctOf(d);
+      return h('span', { className: 'ms-delta', 'data-tone': deltaTone(d.delta, goal), title: `${t('chart.since')} ${hash(d.record)}` },
+        h('i', { 'aria-hidden': true }, toneArrow[deltaTone(d.delta, goal)]), ' ', signed(d.delta), pct ? ` (${pct})` : '', h('small', null, ` ${t('chart.since')} ${hash(d.record)}`));
+    };
     const meter = (channel, meta, value, d, goal) => h('div', { className: 'ms-meter', 'data-ch': channel },
       h('span', { className: 'ms-meter-name' }, skin === 'lab' ? h('em', null, `CH${channel}`) : null, metricText(t, 'metric', meta), goalGlyph(goal) && h('span', { className: 'ms-goal' }, goalGlyph(goal))),
       h('span', { className: 'ms-meter-value' }, h('b', null, formatValue(value)), h('span', { className: 'ms-unit' }, unitOf(meta)), deltaChip(d, goal)));
@@ -405,10 +430,18 @@ export function createPlot(React, ChartJS) {
     ].filter(Boolean) : [];
     const bestPoint = best.best >= 0 ? points[best.best] : null;
     const onFrontier = currentPoint && frontier.includes(points.indexOf(currentPoint));
+    const ys = skin === 'market' && !isScatter ? points.map((p) => p.y).filter((v) => typeof v === 'number' && Number.isFinite(v)) : [];
+    const rangeStats = ys.length > 1 ? [
+      h('span', { key: 'hi', className: 'ms-mkt-stat' }, 'H ', h('b', null, formatValue(Math.max(...ys)))),
+      h('span', { key: 'lo', className: 'ms-mkt-stat' }, 'L ', h('b', null, formatValue(Math.min(...ys)))),
+    ] : [];
     const sub = isScatter
       ? (frontier.length ? [t('plot.frontierCount', { count: frontier.length }), current && h('b', { key: 'f' }, onFrontier ? t('plot.onFrontier') : t('plot.dominated'))] : [t('plot.noFrontier')])
-      : bestPoint ? [h('span', { key: 'b', className: 'ms-best' }, t('plot.bestLabel'), ' ', h('b', null, formatValue(bestPoint.y)), ' ', h('code', null, hash(bestPoint.record))),
-          current && bestPoint.record.record_id === current.record_id ? h('b', { key: 'is', className: 'ms-isbest' }, t('plot.isBest')) : null] : [];
+      : [
+          ...rangeStats,
+          ...(bestPoint ? [h('span', { key: 'b', className: 'ms-best' }, skin === 'market' ? t('plot.ath') : `${t('plot.bestLabel')} `, h('b', null, formatValue(bestPoint.y)), ' ', h('code', null, hash(bestPoint.record))),
+            current && bestPoint.record.record_id === current.record_id ? h('b', { key: 'is', className: 'ms-isbest' }, t('plot.isBest')) : null] : []),
+        ];
     const readingBar = current && h('header', { className: 'ms-read' },
       h('div', { className: 'ms-read-kicker' },
         h('span', null, t(selected ? 'chart.selection' : 'chart.latest')), ' ', h('code', { ref: hashRef }, hash(current)),
@@ -478,6 +511,8 @@ export function createPlot(React, ChartJS) {
         isScatter && check(showPath, setShowPath, t('plot.showPath')),
         isScatter && check(showFrontier, setShowFrontier, t('plot.frontierRing')),
         !isScatter && check(showBest, setShowBest, t('plot.bestEnvelope')),
+        isMarketLine && check(showVolume, setShowVolume, t('plot.showVolume')),
+        isMarketLine && check(showMa, setShowMa, t('plot.showMa')),
         check(colorSessions, setBySession, t('plot.bySession'), !multiSession),
         h('div', { className: 'ms-pop-row' },
           h('button', { type: 'button', className: 'ms-zoom-reset', disabled: !zoomed, onClick: () => resetZoomRef.current?.() }, t('plot.resetZoom')),
@@ -569,10 +604,13 @@ export function createPlot(React, ChartJS) {
         showBest,
         showFrontier,
         showPath,
+        showVolume,
+        showMa,
+        marketPalette,
         colorSessions,
         palette: pal,
         labels: {
-          best: t(skin === 'paper' ? 'plot.bestHand' : 'plot.best'),
+          best: t(skin === 'paper' ? 'plot.bestHand' : skin === 'market' ? 'plot.ath' : 'plot.best'),
           frontierCount: t('plot.frontierCount'),
           runs: t('plot.runs'),
           breakthrough: t('plot.breakthrough'),
@@ -585,13 +623,25 @@ export function createPlot(React, ChartJS) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showReplay, signature, data.project]);
 
-    return h('div', { className: 'ms-plot', 'data-plot-skin': skin, 'data-mode': isScatter ? 'scatter' : 'line', ref: plotRef },
+    return h('div', { className: 'ms-plot', 'data-plot-skin': skin, 'data-market-palette': marketPalette, 'data-mode': isScatter ? 'scatter' : 'line', ref: plotRef },
       h('style', null, plotCss),
       showReplay && animScene
         ? h(AnimPlayer, { scene: animScene, t, skin, onClose: () => setReplaying(false) })
         : h('div', { className: 'ms-screen' },
             skin === 'lab' && h('div', { className: 'ms-scope-top', 'aria-hidden': true },
               h('span', { className: 'ms-run' }, 'RUN'), h('span', null, isScatter ? 'XY' : 'Y–T'), h('span', null, `${points.length} pts`), h('span', null, yLog ? 'LOG' : 'LIN')),
+            skin === 'market' && h('div', { className: 'ms-market-top' },
+              h('span', { className: 'ms-mkt-badge' }, 'MKT'),
+              h('span', null, isScatter ? 'FRONTIER' : 'K-LINE'),
+              h('span', null, `${points.length} pts`),
+              h('span', null, yLog ? 'LOG' : 'LIN'),
+              h('button', {
+                type: 'button',
+                className: 'ms-mkt-pal',
+                title: t('plot.marketPaletteTip'),
+                'aria-label': t('plot.marketPaletteTip'),
+                onClick: () => setMarketPalette?.(marketPalette === 'cn' ? 'intl' : 'cn'),
+              }, h('i', { className: 'ms-mkt-up', 'aria-hidden': true }), h('i', { className: 'ms-mkt-dn', 'aria-hidden': true }), t(marketPalette === 'cn' ? 'plot.marketCn' : 'plot.marketIntl'))),
             readingBar,
             points.length
               ? h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}` },

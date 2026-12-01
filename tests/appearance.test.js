@@ -8,10 +8,18 @@ test('existing skin survives motion changes and invalid preferences use defaults
   assert.equal(readPreference('skin', storage), 'lab');
   writePreference('motion','off',storage);
   writePreference('skin','paper',storage);
+  writePreference('skin','market',storage);
+  assert.equal(readPreference('skin', storage), 'market');
+  writePreference('marketPalette','cn',storage);
+  assert.equal(readPreference('marketPalette', storage), 'cn');
+  writePreference('marketPalette','invalid',storage);
+  assert.equal(readPreference('marketPalette', storage), 'cn');
   writePreference('motion','unknown',storage);
   assert.equal(readPreference('motion', storage),'off');
   map.set('dsh.milestone.appearance', 'obsolete');
   assert.equal(readPreference('skin', storage), 'native');
+  map.set('dsh.milestone.marketPalette', 'obsolete');
+  assert.equal(readPreference('marketPalette', storage), 'intl');
   const blocked = {getItem(){throw new Error()},setItem(){throw new Error()}};
   assert.equal(readPreference('motion',blocked), 'system');
   assert.doesNotThrow(()=>writePreference('motion','light',blocked));

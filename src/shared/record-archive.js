@@ -1,4 +1,4 @@
-import { comparableDelta, deltaTone } from './chart-presentation.js';
+import { comparableDelta, deltaTone, formatPercent } from './chart-presentation.js';
 import { metricDefinitionKey } from './pareto.js';
 
 const HAND = `"Segoe Print","Bradley Hand","Chalkboard SE","Comic Neue","Comic Sans MS","Kalam","Caveat",cursive`;
@@ -25,6 +25,7 @@ const copy = {
   back: ['← Back to search results', '← 返回筛选结果'],
   runs: ['Primary', '主指标'], notebook: ['Experiment logbook', '实验记录簿'], untitled: ['No commit summary', '无提交摘要'],
   located: ['Located', '已定位'], check: ['Unchecked', '未知'], log: ['Capture buffer', '采样缓存'],
+  tape: ['Trade tape', '逐笔记录'],
 };
 const dictionary = (i) => Object.fromEntries(Object.entries(copy).map(([k, v]) => [`archive.${k}`, v[i]]));
 export const archiveLabels = { en: dictionary(0), 'zh-CN': dictionary(1) };
@@ -137,6 +138,25 @@ export const archiveCss = `
 .ms-archive[data-archive-skin=paper] .arc-mrow { background:#faf4e2; }
 .ms-archive[data-archive-skin=paper] .arc-mval { font-family:${HAND}; font-size:13px; color:#1a2752; }
 .ms-archive[data-archive-skin=paper] .arc-foot button { font-family:${HAND}; border-radius:255px 15px 225px 15px/15px 225px 15px 255px; }
+
+/* ── Trading desk: Time & Sales trade tape ─────────────────────────────── */
+.ms-archive[data-archive-skin=market] {
+  --arc-line:#1e222d; --arc-strong:#2a2e39; --arc-accent:#f0b90b; --arc-good:#26a69a; --arc-bad:#ef5350;
+  gap:4px; padding:8px; border:1px solid #2a2e39; border-radius:4px; color:#d1d4dc; font-family:${MONO}; background:#131722;
+}
+.ms-archive[data-archive-skin=market][data-market-palette=cn] { --arc-good:#ef5350; --arc-bad:#26a69a; }
+.ms-archive[data-archive-skin=market] input { background:#0b0e11; border-color:#2a2e39; border-radius:3px; color:#d1d4dc; }
+.ms-archive[data-archive-skin=market] button { border-radius:3px; border-color:#2a2e39; }
+.ms-archive[data-archive-skin=market] .arc-columns {
+  display:flex; justify-content:space-between; padding:4px 8px; border-block:1px solid #2a2e39;
+  color:#787b86; font-size:9.5px; letter-spacing:.08em; text-transform:uppercase;
+}
+.ms-archive[data-archive-skin=market] .arc-group { border-radius:3px; border-color:#1e222d; background:#0f131c; border-inline-start:2px solid #2a2e39; }
+.ms-archive[data-archive-skin=market] .arc-group[data-tone=good] { border-inline-start-color:var(--arc-good); }
+.ms-archive[data-archive-skin=market] .arc-group[data-tone=bad] { border-inline-start-color:var(--arc-bad); }
+.ms-archive[data-archive-skin=market] .arc-hash { background:#1e222d; border-color:#2a2e39; color:#f0b90b; border-radius:2px; }
+.ms-archive[data-archive-skin=market] .arc-detail { background:#0b0e11; border-color:#2a2e39; border-radius:3px; }
+.ms-archive[data-archive-skin=market] .arc-mrow { background:#131722; border-radius:2px; }
 `;
 
 const PAGE_SIZE = 12;
@@ -203,7 +223,7 @@ export function commitSummaries(index) {
 
 export function createRecordArchive(React) {
   const h = React.createElement;
-  return function Archive({ records = [], metrics = [], objectives = [], epochs = [], frontier, t, selectedId, locate, onShowChart, skin = 'native', motion = 'light' }) {
+  return function Archive({ records = [], metrics = [], objectives = [], epochs = [], frontier, t, selectedId, locate, onShowChart, skin = 'native', motion = 'light', marketPalette = 'intl' }) {
     const [query, setQuery] = React.useState('');
     const [page, setPage] = React.useState(0);
     const [openGroups, setGroups] = React.useState(() => new Set());
@@ -291,7 +311,7 @@ export function createRecordArchive(React) {
       const meta = byMeta.get(key);
       const epochOpts = { epochs, derived: meta?.kind === 'derived', rawDeps: meta?.raw_deps };
       const strict = comparableDelta(records, r, key, epochOpts);
-      if (strict) return { delta: strict.delta, tone: deltaTone(strict.delta, goalDir) };
+      if (strict) return { delta: strict.delta, base: strict.record?.values?.[key], tone: deltaTone(strict.delta, goalDir) };
       const prevRecord = priorById.get(r.record_id);
       if (prevRecord && Array.isArray(epochs) && epochs.length > 0) {
         const currDef = metricDefinitionKey(r.baseline_id, epochs, key, epochOpts);
@@ -301,7 +321,7 @@ export function createRecordArchive(React) {
       const prev = prevRecord?.values?.[key];
       if (typeof prev === 'number' && Number.isFinite(prev)) {
         const d = val - prev;
-        return { delta: d, tone: deltaTone(d, goalDir) };
+        return { delta: d, base: prev, tone: deltaTone(d, goalDir) };
       }
       return null;
     };
@@ -385,7 +405,9 @@ export function createRecordArchive(React) {
       const hasPareto = rows.some(r => frontier?.has(r.record_id));
       const pVal = primary ? head.values?.[primary.name] : null;
       const pDelta = primary ? deltaFor(head, primary.name, primary.goal || 'none') : null;
-      return h('div', { key: k, className: 'arc-group' },
+      const pPct = skin === 'market' && pDelta && typeof pDelta.base === 'number' && pDelta.base !== 0
+        ? formatPercent((pDelta.delta / Math.abs(pDelta.base)) * 100) : '';
+      return h('div', { key: k, className: 'arc-group', 'data-tone': pDelta?.tone },
         button({
           className: 'arc-heading', 'data-arc-focus': `group:${k}`, 'aria-expanded': open,
           onClick: e => {
@@ -398,7 +420,7 @@ export function createRecordArchive(React) {
           h('span', { className: 'arc-title', title }, title),
           h('span', { className: 'arc-right' },
             typeof pVal === 'number' && h('span', { className: 'arc-val' }, fmtNum(pVal)),
-            pDelta && pDelta.delta !== 0 && h('span', { className: 'arc-delta', 'data-tone': pDelta.tone }, `${toneArrow[pDelta.tone]}${fmtSigned(pDelta.delta)}`),
+            pDelta && pDelta.delta !== 0 && h('span', { className: 'arc-delta', 'data-tone': pDelta.tone }, pPct || `${toneArrow[pDelta.tone]}${fmtSigned(pDelta.delta)}`),
             hasPareto && h('span', { className: 'arc-star', title: 'Pareto' }, '★'),
             state === 'fail' ? h('span', { className: 'arc-pill', 'data-tone': 'bad' }, '×')
               : skin === 'lab' && state === 'pass' ? h('span', { className: 'arc-pill', 'data-tone': 'good' }, '✓') : null,
@@ -407,7 +429,7 @@ export function createRecordArchive(React) {
     }
 
     return h('section', {
-      className: 'ms-archive', 'data-archive-skin': skin, ref: root,
+      className: 'ms-archive', 'data-archive-skin': skin, 'data-market-palette': marketPalette, ref: root,
       onFocusCapture: e => { if (e.target.dataset.arcFocus) lastFocus.current = e.target.dataset.arcFocus; },
     },
       returnPoint && button({ onClick: restore }, label('back')),
@@ -417,8 +439,8 @@ export function createRecordArchive(React) {
           query && button({ 'data-arc-focus': 'clear', onClick: () => { changeQuery(''); searchInput.current?.focus(); } }, label('clear'))),
         h('span', { className: 'arc-status', role: 'status' }, !index.length ? t('empty.records') : !matches.length ? label('empty') : label('range', { start: first + 1, end: first + slice.length, total: matches.length }))),
       absent && h('div', { role: 'status' }, label('missing')),
-      skin === 'lab' && groups.size > 0 && h('div', { className: 'arc-columns', 'aria-label': label('log') },
-        h('span', null, label('commit')), h('span', null, primary ? `${metricLabel(primary.name).text}` : label('runs'))),
+      (skin === 'lab' || skin === 'market') && groups.size > 0 && h('div', { className: 'arc-columns', 'aria-label': label(skin === 'market' ? 'tape' : 'log') },
+        h('span', null, label('commit')), h('span', null, primary ? `${metricLabel(primary.name).text}${skin === 'market' ? ' · CHG%' : ''}` : label('runs'))),
       skin === 'paper' && groups.size > 0 && h('div', { className: 'arc-intro' }, label('notebook')),
       ...Array.from(groups, ([k, rows]) => group(k, rows)),
       pages > 1 && h('nav', { 'aria-label': label('pages') },

@@ -352,6 +352,7 @@ export async function renderGifBlob({ scene, runtime, width = 640, height = 400,
     pal.accent, pal.accent2, pal.cursor, pal.good, pal.bad, pal.highlight,
     '#04160d', '#0a2d1b', '#3dff8f', '#ffc53d', '#47d7ff', '#eafff3', '#ff5468',
     '#f7f1df', '#fffef9', '#1f2d5a', '#1f43b0', '#c7303a', '#ffe14d', '#1f7a46',
+    '#0b0e11', '#131722', '#1e222d', '#26a69a', '#ef5350', '#f0b90b', '#d1d4dc', '#787b86',
   ];
   const bytes = encodeGifBytes({ width, height, frames, seedColors });
   return new Blob([bytes], { type: 'image/gif' });

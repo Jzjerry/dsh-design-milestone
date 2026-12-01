@@ -138,7 +138,7 @@ test('runtime timeline sampling, hitTestPoint and Canvas 2D rendering work acros
     makePoint(3, 40, 64),
   ];
 
-  for (const skin of ['native', 'lab', 'paper']) {
+  for (const skin of ['native', 'lab', 'paper', 'market']) {
     for (const mode of ['line', 'scatter']) {
       const scene = buildAnimScene({
         project: 'Milestone',
@@ -153,6 +153,9 @@ test('runtime timeline sampling, hitTestPoint and Canvas 2D rendering work acros
         yUnit: 'ms',
         showBest: true,
         showFrontier: true,
+        showVolume: skin === 'market',
+        showMa: skin === 'market',
+        marketPalette: skin === 'market' ? 'cn' : 'intl',
         corner: mode === 'scatter' ? { x: 'left', y: 'bottom' } : null,
         cornerText: '{arrow} better',
       });

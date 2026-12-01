@@ -26,12 +26,12 @@ export function buildAnimHtml(scene, { captions = true, width = 640, height = 40
   const title = `${scene.project || 'Milestone'} — ${scene.yTitle || 'Curve'}`;
   const skin = scene.skin || 'native';
   const pal = scene.palette || {};
-  const pageBg = skin === 'lab' ? '#101316' : skin === 'paper' ? '#ece4cf' : (pal.base || '#111318');
-  const cardBg = skin === 'lab' ? '#1b1e23' : skin === 'paper' ? '#f7f1df' : (pal.surface || '#1b1f27');
-  const ink = skin === 'lab' ? '#c8f7dc' : skin === 'paper' ? '#1f2d5a' : (pal.ink || '#e8ecf2');
-  const muted = skin === 'lab' ? '#6ea887' : skin === 'paper' ? '#5c6584' : (pal.muted || '#8a93a2');
-  const accent = skin === 'lab' ? '#3dff8f' : skin === 'paper' ? '#c7303a' : (pal.accent || '#4176e6');
-  const line = skin === 'lab' ? '#2a7a52' : skin === 'paper' ? '#c5b799' : (pal.grid || 'rgba(127,127,127,0.28)');
+  const pageBg = skin === 'lab' ? '#101316' : skin === 'paper' ? '#ece4cf' : skin === 'market' ? '#0b0e11' : (pal.base || '#111318');
+  const cardBg = skin === 'lab' ? '#1b1e23' : skin === 'paper' ? '#f7f1df' : skin === 'market' ? '#131722' : (pal.surface || '#1b1f27');
+  const ink = skin === 'lab' ? '#c8f7dc' : skin === 'paper' ? '#1f2d5a' : skin === 'market' ? '#d1d4dc' : (pal.ink || '#e8ecf2');
+  const muted = skin === 'lab' ? '#6ea887' : skin === 'paper' ? '#5c6584' : skin === 'market' ? '#787b86' : (pal.muted || '#8a93a2');
+  const accent = skin === 'lab' ? '#3dff8f' : skin === 'paper' ? '#c7303a' : skin === 'market' ? '#f0b90b' : (pal.accent || '#4176e6');
+  const line = skin === 'lab' ? '#2a7a52' : skin === 'paper' ? '#c5b799' : skin === 'market' ? '#2a2e39' : (pal.grid || 'rgba(127,127,127,0.28)');
   const labels = scene.labels || {};
   const runtimeSrc = createAnimRuntime.toString();
 

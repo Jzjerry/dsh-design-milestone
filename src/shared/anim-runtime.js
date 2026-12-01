@@ -137,6 +137,16 @@ export function createAnimRuntime() {
         font: 'Georgia,ui-serif,serif', mono: MONO, hand: HAND,
       };
     }
+    if (scene.skin === 'market') {
+      const cn = scene.marketPalette === 'cn';
+      return {
+        outer: '#0b0e11', outer2: '#0b0e11', bezel: '#2a2e39', screen: '#131722', screenCenter: '#131722',
+        grid: '#1e222d', ink: '#d1d4dc', muted: '#787b86', trace: '#5d6577', point: '#d1d4dc',
+        accent: '#f0b90b', accent2: '#f0b90b', ch2: '#f0b90b', cursor: '#9598a1',
+        good: cn ? '#ef5350' : '#26a69a', bad: cn ? '#26a69a' : '#ef5350', highlight: '#f0b90b', glow: 0,
+        font: MONO, mono: MONO, hand: MONO,
+      };
+    }
     const base = p.base || p.surface || '#ffffff';
     const surface = p.surface || base;
     return {
@@ -337,6 +347,28 @@ export function createAnimRuntime() {
         ctx.restore();
       }
       ctx.restore();
+    } else if (scene.skin === 'market') {
+      // Obsidian trading terminal frame
+      ctx.fillStyle = pal.outer;
+      ctx.fillRect(0, 0, width, height);
+      roundRectPath(ctx, padX - 4, padTop - 4, width - padX - padR + 8, height - padTop - padBot + 4, 4 * s);
+      ctx.fillStyle = pal.screen;
+      ctx.fill();
+      style(ctx, { color: pal.bezel, width: 1, alpha: 1 });
+      ctx.stroke();
+
+      // Subtle terminal grid
+      style(ctx, { color: pal.grid, width: 1, alpha: 0.85, cap: 'butt' });
+      ctx.beginPath();
+      for (let i = 1; i < 6; i++) {
+        const x = Math.round(area.left + (area.w * i) / 6) + 0.5;
+        ctx.moveTo(x, area.top); ctx.lineTo(x, area.bottom);
+      }
+      for (const tick of scene.yTicks || []) {
+        const y = Math.round(area.bottom - tick.pos * area.h) + 0.5;
+        ctx.moveTo(area.left, y); ctx.lineTo(area.right, y);
+      }
+      ctx.stroke();
     } else {
       // Brief (native)
       ctx.fillStyle = pal.outer;
@@ -410,13 +442,14 @@ export function createAnimRuntime() {
     // Row 1: Kicker / project / mode / progress counter
     const kickY = padTop + Math.round(11 * s);
     let kx = leftX;
-    if (scene.skin === 'lab') {
-      const badge = isFinale ? 'HOLD' : 'PLAY';
+    if (scene.skin === 'lab' || scene.skin === 'market') {
+      const badge = scene.skin === 'market' ? (isFinale ? 'CLOSE' : 'MKT') : (isFinale ? 'HOLD' : 'PLAY');
       ctx.font = `700 ${Math.round(9 * s)}px ${pal.mono}`;
       const bw = ctx.measureText(badge).width + 10 * s;
-      style(ctx, { color: isFinale ? pal.accent : pal.trace, alpha: 1, glow: 5 });
+      const badgeCol = scene.skin === 'market' ? pal.accent : (isFinale ? pal.accent : pal.trace);
+      style(ctx, { color: badgeCol, alpha: 1, glow: scene.skin === 'lab' ? 5 : 0 });
       ctx.fillRect(kx, kickY - 7 * s, bw, 13 * s);
-      style(ctx, { color: '#02170b', alpha: 1 });
+      style(ctx, { color: '#0b0e11', alpha: 1 });
       ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText(badge, kx + 5 * s, kickY);
       kx += bw + 6 * s;
@@ -475,13 +508,14 @@ export function createAnimRuntime() {
 
       if (cur.deltaText && cur.deltaTone !== 'none') {
         const dCol = cur.deltaTone === 'good' ? pal.good : cur.deltaTone === 'bad' ? pal.bad : pal.muted;
-        const dStr = `${TONE_ARROW[cur.deltaTone] || ''} ${cur.deltaText}`.trim();
+        const pctPart = scene.skin === 'market' && cur.pctText ? ` (${cur.pctText})` : '';
+        const dStr = `${TONE_ARROW[cur.deltaTone] || ''} ${cur.deltaText}${pctPart}`.trim();
         ctx.font = `650 ${Math.round(10.5 * s)}px ${scene.skin === 'paper' ? pal.hand : pal.mono}`;
         const dw = ctx.measureText(dStr).width + 10 * s;
         if (vx + dw < rightX - 60 * s) {
-          if (scene.skin === 'native') {
-            roundRectPath(ctx, vx, valY - 10 * s, dw, 16 * s, 8 * s);
-            ctx.fillStyle = alphaColor(dCol, 0.14);
+          if (scene.skin === 'native' || scene.skin === 'market') {
+            roundRectPath(ctx, vx, valY - 10 * s, dw, 16 * s, (scene.skin === 'market' ? 3 : 8) * s);
+            ctx.fillStyle = alphaColor(dCol, 0.16);
             ctx.fill();
           } else if (scene.skin === 'lab') {
             style(ctx, { color: dCol, width: 1, alpha: 0.9 });
@@ -622,8 +656,106 @@ export function createAnimRuntime() {
       }
     }
 
-    // 2 · Measured path / DAG edges / scatter comet tail
-    if (scene.mode === 'line' && scene.edges && scene.edges.length) {
+    // 2 · Measured path / candlesticks / DAG edges / scatter comet tail
+    const isMarketLine = scene.skin === 'market' && scene.mode === 'line';
+    let marketLiveY = pts[cur].y;
+    let marketLiveCol = pal.good;
+    if (isMarketLine) {
+      const cw = clamp(Math.round((area.w / Math.max(5, steps.length)) * 0.6), Math.round(4 * s), Math.round(16 * s));
+      const half = cw / 2;
+      const volMaxH = area.h * 0.18;
+      const toneCol = (tone) => (tone === 'good' ? pal.good : tone === 'bad' ? pal.bad : pal.muted);
+
+      // Optional bottom volume histogram
+      if (scene.showVolume) {
+        const lim = inTravel ? cur : revealedEnd;
+        for (let i = 0; i <= lim; i++) {
+          const st = steps[i];
+          if (!(st.vol > 0)) continue;
+          const growth = inTravel && i === cur ? sample.segProgress : 1;
+          const vh = Math.max(2, st.vol * volMaxH * growth);
+          const col = st.stale ? pal.muted : toneCol(st.candleTone);
+          style(ctx, { color: col, alpha: st.stale ? 0.14 : 0.28 });
+          ctx.fillRect(pts[i].x - half, area.bottom - vh, cw, vh);
+        }
+      }
+
+      // Draw completed + live growing candlestick bars
+      const lim = inTravel ? cur : revealedEnd;
+      for (let i = 0; i <= lim; i++) {
+        const st = steps[i];
+        const p = pts[i];
+        const yOpen = st.openNy !== null && st.openNy !== undefined ? area.bottom - st.openNy * area.h : p.y;
+        const yCloseFull = p.y;
+        const isLive = inTravel && i === cur;
+        const yClose = isLive ? yOpen + (yCloseFull - yOpen) * sample.segProgress : yCloseFull;
+        const yHighFull = st.highNy !== null && st.highNy !== undefined ? area.bottom - st.highNy * area.h : Math.min(yOpen, yCloseFull);
+        const yLowFull = st.lowNy !== null && st.lowNy !== undefined ? area.bottom - st.lowNy * area.h : Math.max(yOpen, yCloseFull);
+        const yHigh = isLive ? Math.min(yOpen, yClose, yOpen + (yHighFull - yOpen) * sample.segProgress) : yHighFull;
+        const yLow = isLive ? Math.max(yOpen, yClose, yOpen + (yLowFull - yOpen) * sample.segProgress) : yLowFull;
+        const col = st.stale ? pal.muted : toneCol(st.candleTone);
+        const alpha = st.stale ? 0.42 : 0.95;
+        if (i === lim) { marketLiveY = yClose; marketLiveCol = col; }
+
+        const x = Math.round(p.x) + 0.5;
+        style(ctx, { color: col, width: 1.2 * s, alpha, cap: 'butt' });
+        ctx.beginPath(); ctx.moveTo(x, yHigh); ctx.lineTo(x, yLow); ctx.stroke();
+
+        const top = Math.min(yOpen, yClose);
+        const bodyH = Math.abs(yClose - yOpen);
+        if (bodyH < 1.5) {
+          style(ctx, { color: col, width: 1.8 * s, alpha, cap: 'butt' });
+          ctx.beginPath(); ctx.moveTo(p.x - half, yClose); ctx.lineTo(p.x + half, yClose); ctx.stroke();
+        } else if (st.kind === 'tainted') {
+          style(ctx, { color: pal.screen, alpha: 1 });
+          ctx.fillRect(p.x - half, top, cw, bodyH);
+          style(ctx, { color: col, width: 1.4 * s, alpha, cap: 'butt' });
+          ctx.strokeRect(p.x - half + 0.5, top + 0.5, Math.max(1, cw - 1), Math.max(1, bodyH - 1));
+        } else {
+          style(ctx, { color: col, alpha });
+          ctx.fillRect(p.x - half, top, cw, bodyH);
+        }
+
+        if (st.kind === 'fail' && !isLive) {
+          style(ctx, { color: pal.bad, width: 1.8 * s, alpha: 1 });
+          const r = 4.2 * s;
+          ctx.beginPath();
+          ctx.moveTo(p.x - r, yClose - r); ctx.lineTo(p.x + r, yClose + r);
+          ctx.moveTo(p.x + r, yClose - r); ctx.lineTo(p.x - r, yClose + r);
+          ctx.stroke();
+        }
+      }
+
+      // Optional MA5 golden moving-average ribbon
+      if (scene.showMa) {
+        let prevMa = null;
+        style(ctx, { color: pal.accent, width: 1.4 * s, alpha: 0.92 });
+        for (let i = 0; i <= revealedEnd; i++) {
+          const mv = steps[i].maNy;
+          if (mv === null || mv === undefined) { prevMa = null; continue; }
+          const curMa = { x: pts[i].x, y: area.bottom - mv * area.h };
+          if (prevMa) drawSegment(ctx, prevMa.x, prevMa.y, curMa.x, curMa.y, 'native', i);
+          prevMa = curMa;
+        }
+      }
+
+      // Horizontal dashed Last Price line + right-edge live price tag
+      style(ctx, { color: marketLiveCol, width: 1, alpha: 0.65, dash: [3, 3], cap: 'butt' });
+      ctx.beginPath(); ctx.moveTo(area.left, marketLiveY); ctx.lineTo(area.right, marketLiveY); ctx.stroke();
+      const priceText = steps[cur]?.yText || '';
+      if (priceText) {
+        ctx.font = `700 ${Math.round(9.5 * s)}px ${pal.mono}`;
+        const pw = ctx.measureText(priceText).width + 10 * s;
+        const ph = 15 * s;
+        const px = area.right - pw;
+        const py = clamp(marketLiveY - ph / 2, area.top, area.bottom - ph);
+        style(ctx, { color: marketLiveCol, alpha: 0.95 });
+        ctx.fillRect(px, py, pw, ph);
+        style(ctx, { color: '#0b0e11', alpha: 1 });
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(priceText, px + 5 * s, py + ph / 2);
+      }
+    } else if (scene.mode === 'line' && scene.edges && scene.edges.length) {
       for (const edge of scene.edges) {
         if (edge.to > cur) continue;
         const a = pts[edge.from];
@@ -710,7 +842,7 @@ export function createAnimRuntime() {
         const fp = pts[fi];
         if (!fp) continue;
         const ringR = (scene.skin === 'paper' ? 8 : 7.5) * s;
-        style(ctx, { color: pal.bad, width: 1.7 * s, alpha: 0.92, glow: scene.skin === 'lab' ? 6 : 0 });
+        style(ctx, { color: scene.skin === 'market' ? pal.accent : pal.bad, width: 1.7 * s, alpha: 0.92, glow: scene.skin === 'lab' ? 6 : 0 });
         if (scene.skin === 'paper') {
           const isNew = fi === cur && sample.phase === 'hold';
           handCircle(ctx, fp.x, fp.y, ringR, fi * 19 + 5, isNew ? clamp(sample.pulse * 1.4, 0.15, 1) : 1);
@@ -720,37 +852,39 @@ export function createAnimRuntime() {
       }
     }
 
-    // 5 · Revealed data points
+    // 5 · Revealed data points (candlesticks replace dots in market Trend mode)
     const activeBestStep = steps[revealedEnd] ? steps[revealedEnd].bestStepSoFar : -1;
-    for (let i = 0; i <= revealedEnd; i++) {
-      const st = steps[i];
-      const p = pts[i];
-      const isWinner = i === activeBestStep || activeFrontier.has(i);
-      const persistence = scene.skin === 'lab' && revealedEnd > 0 ? 0.35 + 0.65 * (i / revealedEnd) : 1;
-      const baseAlpha = persistence * (st.stale ? 0.42 : 1) * (scene.mode === 'scatter' && !isWinner && scene.skin === 'native' ? 0.65 : 1);
-      const col = st.stale ? pal.muted
-        : st.sessionColor ? st.sessionColor
-          : st.kind === 'fail' ? pal.bad
-            : isWinner ? (scene.skin === 'native' ? pal.accent : pal.accent2) : pal.point;
-      const r = (isWinner ? 4 : i === revealedEnd ? 3.8 : st.kind === 'fail' ? 4 : 2.9) * s;
+    if (!isMarketLine) {
+      for (let i = 0; i <= revealedEnd; i++) {
+        const st = steps[i];
+        const p = pts[i];
+        const isWinner = i === activeBestStep || activeFrontier.has(i);
+        const persistence = scene.skin === 'lab' && revealedEnd > 0 ? 0.35 + 0.65 * (i / revealedEnd) : 1;
+        const baseAlpha = persistence * (st.stale ? 0.42 : 1) * (scene.mode === 'scatter' && !isWinner && scene.skin === 'native' ? 0.65 : 1);
+        const col = st.stale ? pal.muted
+          : st.sessionColor ? st.sessionColor
+            : st.kind === 'fail' ? pal.bad
+              : isWinner ? (scene.skin === 'native' ? pal.accent : pal.accent2) : pal.point;
+        const r = (isWinner ? 4 : i === revealedEnd ? 3.8 : st.kind === 'fail' ? 4 : 2.9) * s;
 
-      if (st.kind === 'fail') {
-        style(ctx, { color: col, width: 1.8 * s, alpha: baseAlpha, glow: scene.skin === 'lab' ? 5 : 0 });
-        ctx.beginPath();
-        ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y + r);
-        ctx.moveTo(p.x + r, p.y - r); ctx.lineTo(p.x - r, p.y + r);
-        ctx.stroke();
-      } else if (st.kind === 'tainted') {
-        style(ctx, { color: col, width: 1.5 * s, alpha: baseAlpha, glow: scene.skin === 'lab' ? 4 : 0 });
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
-      } else {
-        style(ctx, { color: col, alpha: baseAlpha, glow: scene.skin === 'lab' ? (isWinner ? 8 : 5) : 0 });
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        if (st.kind === 'fail') {
+          style(ctx, { color: col, width: 1.8 * s, alpha: baseAlpha, glow: scene.skin === 'lab' ? 5 : 0 });
+          ctx.beginPath();
+          ctx.moveTo(p.x - r, p.y - r); ctx.lineTo(p.x + r, p.y + r);
+          ctx.moveTo(p.x + r, p.y - r); ctx.lineTo(p.x - r, p.y + r);
+          ctx.stroke();
+        } else if (st.kind === 'tainted') {
+          style(ctx, { color: col, width: 1.5 * s, alpha: baseAlpha, glow: scene.skin === 'lab' ? 4 : 0 });
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
+        } else {
+          style(ctx, { color: col, alpha: baseAlpha, glow: scene.skin === 'lab' ? (isWinner ? 8 : 5) : 0 });
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+        }
       }
     }
 
     // 6 · Signature live-head effect & breakthrough pulse
-    if (sample.phase === 'travel') {
+    if (sample.phase === 'travel' && !isMarketLine) {
       if (scene.skin === 'lab') {
         // Phosphor electron beam head
         style(ctx, { color: pal.trace, alpha: 0.35, glow: 14 });
@@ -770,15 +904,15 @@ export function createAnimRuntime() {
     } else if (sample.phase === 'hold') {
       const hp = pts[cur];
       const u = sample.pulse;
-      if (scene.skin === 'lab') {
-        // Full-screen oscilloscope cursor lock + expanding reticle
-        style(ctx, { color: pal.cursor, width: 1, alpha: 0.7 * (1 - u * 0.35), dash: [5, 4], glow: 5, cap: 'butt' });
+      if (scene.skin === 'lab' || scene.skin === 'market') {
+        // Full-screen oscilloscope / terminal cursor lock + expanding reticle
+        style(ctx, { color: pal.cursor, width: 1, alpha: 0.7 * (1 - u * 0.35), dash: [5, 4], glow: scene.skin === 'lab' ? 5 : 0, cap: 'butt' });
         ctx.beginPath();
         ctx.moveTo(area.left, hp.y); ctx.lineTo(area.right, hp.y);
         ctx.moveTo(hp.x, area.top); ctx.lineTo(hp.x, area.bottom);
         ctx.stroke();
         const box = (6 + u * 5) * s;
-        style(ctx, { color: pal.accent, width: 1.6, alpha: 1 - u * 0.4, glow: 8 });
+        style(ctx, { color: pal.accent, width: 1.6, alpha: 1 - u * 0.4, glow: scene.skin === 'lab' ? 8 : 0 });
         ctx.strokeRect(hp.x - box, hp.y - box, box * 2, box * 2);
       } else if (scene.skin === 'paper') {
         // Progressively hand-sketch a red circle around the breakthrough

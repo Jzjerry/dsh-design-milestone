@@ -245,4 +245,44 @@ export const plotCss = `
 .ms-plot[data-plot-skin=paper] .ms-note-hyp small{font-family:${HAND};font-style:normal;text-transform:none;letter-spacing:0;font-size:12px;color:#8a6d00}
 .ms-plot[data-plot-skin=paper] .ms-note-actions button{border-color:#26306a}
 .ms-plot[data-plot-skin=paper] .ms-note-actions .ms-primary{color:var(--plot-accent);border-color:var(--plot-accent)}
+
+/* ── Trading desk: candlestick terminal ────────────────────────────────── */
+.ms-plot[data-plot-skin=market]{
+  --plot-ink:#d1d4dc;--plot-muted:#787b86;--plot-grid:#1e222d;--plot-trace:#5d6577;--plot-point:#d1d4dc;
+  --plot-accent:#f0b90b;--plot-accent2:#f0b90b;--plot-cursor:#9598a1;--plot-highlight:#f0b90b;
+  --plot-good:#26a69a;--plot-bad:#ef5350;
+  --plot-surface:#131722;--plot-screen:#131722;--plot-tip-bg:#1e222d;--plot-tip-ink:#d1d4dc;--plot-glow:0;
+  font-family:${MONO};color:var(--plot-ink);gap:8px;
+}
+.ms-plot[data-plot-skin=market][data-market-palette=cn]{--plot-good:#ef5350;--plot-bad:#26a69a}
+.ms-plot[data-plot-skin=market] .ms-screen{
+  gap:6px;padding:9px 10px 7px;border:1px solid #2a2e39;border-radius:4px;background:#131722;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+}
+.ms-plot[data-plot-skin=market] .ms-market-top{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:9.5px;letter-spacing:.06em;color:var(--plot-muted)}
+.ms-plot[data-plot-skin=market] .ms-market-top>span{padding:1px 5px;border:1px solid #2a2e39;border-radius:2px;background:#0b0e11}
+.ms-plot[data-plot-skin=market] .ms-mkt-badge{background:var(--plot-accent)!important;color:#0b0e11!important;border-color:var(--plot-accent)!important;font-weight:800}
+.ms-plot[data-plot-skin=market] .ms-mkt-pal{
+  margin-inline-start:auto;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border:1px solid #363a45;border-radius:3px;
+  background:#1e222d;color:var(--plot-ink);font:650 9.5px/1.4 ${MONO};cursor:pointer;
+}
+.ms-plot[data-plot-skin=market] .ms-mkt-pal:hover{border-color:var(--plot-accent);color:var(--plot-accent)}
+.ms-plot[data-plot-skin=market] .ms-mkt-up,.ms-plot[data-plot-skin=market] .ms-mkt-dn{display:inline-block;width:6px;height:6px;border-radius:1px}
+.ms-plot[data-plot-skin=market] .ms-mkt-up{background:var(--plot-good)}
+.ms-plot[data-plot-skin=market] .ms-mkt-dn{background:var(--plot-bad)}
+.ms-plot[data-plot-skin=market] .ms-read-kicker code{background:#1e222d;color:#f0b90b;padding:1px 5px;border-radius:2px}
+.ms-plot[data-plot-skin=market] .ms-meter-value b{font-size:24px;color:#f7f8fa;letter-spacing:-.01em}
+.ms-plot[data-plot-skin=market] .ms-delta{border-radius:3px;font-weight:700}
+.ms-plot[data-plot-skin=market] .ms-mkt-stat{font-size:10.5px;color:var(--plot-muted)}
+.ms-plot[data-plot-skin=market] .ms-mkt-stat b{color:var(--plot-ink);font-weight:650}
+.ms-plot[data-plot-skin=market] select,.ms-plot[data-plot-skin=market] .ms-pop>summary,.ms-plot[data-plot-skin=market] .ms-chips button,.ms-plot[data-plot-skin=market] .ms-note-actions button,.ms-plot[data-plot-skin=market] .ms-replay-btn,.ms-plot[data-plot-skin=market] .ms-anim button{
+  font-family:${MONO};font-size:10.5px;color:var(--plot-ink);border:1px solid #2a2e39;border-radius:3px;background:#1e222d;
+}
+.ms-plot[data-plot-skin=market] select option,.ms-plot[data-plot-skin=market] select optgroup{background:#131722;color:#d1d4dc}
+.ms-plot[data-plot-skin=market] .ms-pop[open]>summary,.ms-plot[data-plot-skin=market] .ms-replay-btn[aria-pressed=true],.ms-plot[data-plot-skin=market] .ms-chips button[aria-pressed=true]{border-color:var(--plot-accent);color:var(--plot-accent);background:#262b38}
+.ms-plot[data-plot-skin=market] .ms-pop-body{background:#1e222d;border:1px solid #363a45;border-radius:4px;color:var(--plot-ink);box-shadow:0 8px 24px rgba(0,0,0,.55)}
+.ms-plot[data-plot-skin=market] .ms-anim{background:#131722;border:1px solid #2a2e39;border-radius:4px}
+.ms-plot[data-plot-skin=market] .ms-anim-stage{border-color:#2a2e39;border-radius:3px}
+.ms-plot[data-plot-skin=market] .ms-anim .ms-primary,.ms-plot[data-plot-skin=market] .ms-note-actions .ms-primary{border-color:var(--plot-accent);color:var(--plot-accent)}
+.ms-plot[data-plot-skin=market] .ms-note{background:#131722;border:1px solid #2a2e39;border-inline-start:3px solid var(--plot-accent);border-radius:4px}
 `;
