@@ -1,8 +1,8 @@
 # 实施状态
 
 > 对应计划：[implementation-plan.md](./implementation-plan.md)  
-> 当前阶段：Host 评测闭环已验证；右栏摘要面板已接入，浏览器端到端渲染待验收  
-> 最近验证：`node --test 'tests/*.test.js'` 30/30 通过；当前 DSH Host 的受保护快照返回演示项目数据。
+> 当前阶段：Host 评测闭环、三层指标治理（Bootstrap / Additive / Review-required）、Metric Epoch 隔离与三皮肤右栏工作台均已落地并通过回归验证  
+> 最近验证：`node --test 'tests/*.test.js'` 99/99 通过；`npm run build:client` 打包无警告。
 
 ## 1. 已完成
 
@@ -10,20 +10,20 @@
 | --- | --- | --- |
 | 工程与清单 | `package.json`、`cordis.patch.yml` | 零运行时依赖的 ESM Bundle；`install_bundle` 已安装到 `web` Profile |
 | 共享错误码 | `src/shared/errors.js` | 稳定 `code`，供工具与后续面板共用 |
-| Pareto | `src/shared/pareto.js` | 纯函数，混合方向、缺失值剔除、确定性排序 |
-| 公式引擎 | `src/host/formula.js` | 手写分词器 + Pratt 解析器，白名单函数，无 `eval`/属性访问 |
-| 提取器 | `src/host/extract.js` | Regex / JSONPath 子集 / CSV，严格数值强转与来源定位 |
-| Schema | `src/host/schema.js` | 预设加载、完整校验、配方哈希、指标目录 |
-| Journal | `src/host/journal.js` | append-only、事件信封、损坏尾行隔离、索引重建 |
+| Pareto | `src/shared/pareto.js` | 纯函数，覆盖全部非 `none` 目标、混合方向、缺失值剔除、跨 Metric Epoch (`OUTDATED_DEFINITION`) 剔除与确定性排序 |
+| 公式引擎 | `src/host/formula.js` | 手写分词器 + Pratt 解析器，白名单函数，拓扑排序求值，无 `eval`/属性访问 |
+| 提取器 | `src/host/extract.js` | Regex / JSONPath 子集 / CSV，严格数值强转与来源定位，二进制原始字节哈希 |
+| Schema | `src/host/schema.js` | 预设加载、完整校验、配方哈希、自定义分类、派生指标传递依赖 `raw_deps` |
+| Journal | `src/host/journal.js` | 单仓库共享实例缓存（跟踪 `ino` 感知外部重建）、append-only、损坏尾行隔离、索引重建 |
 | Git | `src/host/git.js` | 注入式 `exec`，提交、worktree、独立沙箱克隆、notes、分支 worktree |
-| 执行服务 | `src/host/service.js` | 固定 Commit、隔离快照、提取/公式/约束、可信等级、记录入库、历史/Pareto/分叉 |
-| 文件保护 | `src/host/protection.js` | 只拦截明确的写入工具，`.dsh/milestone/**` 恒保护；读取与搜索放行 |
-| 工具 | `src/host/tools.js` | 四个工具：init / run_eval / annotate / query_and_branch |
-| 插件入口 | `src/host/index.js` | 工具注册、写保护 guard、提示词、subprocess+sandbox 适配 |
-| 预设 | `presets/*.json` | `code_stats`（含模板脚本）、`gpu_kernel`、`ic_vivado` |
+| 执行服务 | `src/host/service.js` | 两阶段后台评测（锁内同步固定 Commit 与基线指纹）、三层指标演进治理、派生回填与约束重算、历史/Pareto/分叉 |
+| 文件保护 | `src/host/protection.js` | 拦截 `write`/`edit`/`delete_file`/`move_file`/`apply_patch`（含 Codex Patch 与 Unified Diff 路径解析），`.dsh/milestone/**` 恒保护 |
+| 工具 | `src/host/tools.js` | 六个工具：`init_project` / `relock_baseline` / `stage_metrics` / `run_eval` / `annotate` / `query_and_branch` |
+| 插件入口 | `src/host/index.js` | 工具注册、遵循 `string \| undefined` 契约的 `guard`、非 Git 会话免注入提示词、`userQuestions` + `approval` 治理审批桥接 |
+| 预设 | `presets/*.json` | `code_stats`（含模板脚本）、`gpu_kernel`、`ic_vivado`（修正 `target_mhz` 为 `goal: "none"` 避免伪优化） |
 | 元数据 | `locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md` | 双语标题/描述、详情文档、原始图标 |
-| 测试 | `tests/*.test.js` | 30 个用例，覆盖核心逻辑与真实临时仓库集成，包含面板注册键及快照路由的回归测试 |
-| 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot?sessionId=` 走 DSH Connection，仅 Host 所有者可查询活动会话；已撤下旧公开路由 |
+| 测试 | `tests/*.test.js` | 99 个用例，覆盖三层治理、Epoch 隔离、后台并发防篡改、`apply_patch` 拦截、面板路由、图表交互与多会话隔离 |
+| 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot` (`GET`) 与 `/api/milestone/relock` (`POST`, `actor: 'human'`) 走 DSH Connection |
 | 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
 | 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4；折线图与散点图可切换，X 轴默认是提交短 hash 的分类轴，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |
 | 双目标散点图 | [client.src.js](../client.src.js) `trajectoryPlugin` | 默认取 schema 的两个目标，目标不变化时退回首个变化最多的指标对；按提交顺序画箭头，多分支时按分支着色并给出图例 |

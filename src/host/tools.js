@@ -68,7 +68,7 @@ export function createToolDefinitions(service, meta) {
     {
       name: 'milestone_relock_baseline',
       description:
-        'After a human has reviewed and edited the current schema or protected evaluation files, lock that on-disk state as a new baseline and publish the journal. This does not edit rules or rewrite old records; previous TAINTED records stay unchanged and only later evaluations use the new baseline.',
+        'Adopt on-disk changes to the schema or protected evaluation files as a new baseline and publish the journal. Requests human confirmation through the session approval prompt before locking; previous TAINTED records stay unchanged and only later evaluations use the new baseline.',
       parameters: {
         type: 'object',
         properties: {
@@ -78,26 +78,30 @@ export function createToolDefinitions(service, meta) {
           },
           reason: {
             type: 'string',
-            description: 'Human-reviewed reason for changing the evaluation baseline, such as correcting a report extractor pattern.',
+            description: 'Clear explanation for changing the evaluation baseline, such as correcting a report extractor pattern.',
           },
         },
         required: ['expected_baseline_id', 'reason'],
       },
       output: { schema: OUTPUT_SCHEMA, render: (_args, value) => textBlocks(renderRelock(value)) },
       async execute(args, exec) {
-        return service.relockBaseline(
-          {
-            expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
-            reason: stringArg(args.reason, 'reason'),
-          },
-          { agent: exec.agent },
-        );
+        try {
+          return await service.relockBaseline(
+            {
+              expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
+              reason: stringArg(args.reason, 'reason'),
+            },
+            { agent: exec.agent, actor: 'agent', callId: exec.callId, signal: exec.signal },
+          );
+        } catch (error) {
+          throw new Error(`[${describeFailure(error).code}] ${describeFailure(error).message}`);
+        }
       },
     },
     {
       name: 'milestone_stage_metrics',
       description:
-        'Add or replace metric definitions after the project is initialised. The change is staged as a new baseline: earlier records keep the definition they were measured under, so their values stay comparable only within their own segment. Use it when a report format changes or a new measurement is needed.',
+        'Calibrate, add, or update metric and constraint definitions as a new baseline. During initial bootstrap (before any eligible VERIFIED record exists) all metric/constraint adjustments run autonomously so incomplete defaults can be calibrated; once VERIFIED records exist, purely additive additions (new raw_metrics, derived_metrics, categories, or add_constraints) stay autonomous, while modifying or removing existing metrics/constraints prompts the human for approval.',
       parameters: {
         type: 'object',
         properties: {
@@ -108,26 +112,40 @@ export function createToolDefinitions(service, meta) {
           overrides: {
             type: 'object',
             description:
-              'Metric definitions to add or replace: raw_metrics, derived_metrics and categories. An existing metric is replaced whole, so a modification must repeat its label, unit, goal and extractor.',
+              'Definitions to stage: raw_metrics, derived_metrics, categories, add_constraints (appended/merged by id or predicate string), constraints (full list), or remove_metrics (array of metric names). Partial patches on existing metrics merge cleanly with their current definition.',
             additionalProperties: true,
           },
+          raw_metrics: { type: 'object', additionalProperties: true, description: 'Shorthand for overrides.raw_metrics.' },
+          derived_metrics: { type: 'object', additionalProperties: true, description: 'Shorthand for overrides.derived_metrics.' },
+          categories: { type: 'object', additionalProperties: true, description: 'Shorthand for overrides.categories.' },
+          constraints: { type: 'array', items: {}, description: 'Shorthand for overrides.constraints (replaces full constraint list).' },
+          add_constraints: { type: 'array', items: {}, description: 'Shorthand for overrides.add_constraints (appends or updates constraints).' },
+          remove_metrics: { type: 'array', items: { type: 'string' }, description: 'Shorthand for overrides.remove_metrics.' },
           reason: {
             type: 'string',
-            description: 'Why the metric definition changed, such as a corrected report column or a new measurement.',
+            description: 'Why the metric or constraint definition is being staged, such as calibrating initial repository metrics or adding a new measurement.',
           },
         },
-        required: ['expected_baseline_id', 'overrides', 'reason'],
+        required: ['expected_baseline_id', 'reason'],
       },
       output: { schema: OUTPUT_SCHEMA, render: (_args, value) => textBlocks(renderStage(value)) },
       async execute(args, exec) {
-        return service.stageMetrics(
-          {
-            expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
-            overrides: isObject(args.overrides) ? args.overrides : {},
-            reason: stringArg(args.reason, 'reason'),
-          },
-          { agent: exec.agent },
-        );
+        try {
+          const mergedOverrides = { ...(isObject(args.overrides) ? args.overrides : {}) };
+          for (const key of ['raw_metrics', 'derived_metrics', 'categories', 'constraints', 'add_constraints', 'remove_metrics']) {
+            if (args[key] !== undefined && mergedOverrides[key] === undefined) mergedOverrides[key] = args[key];
+          }
+          return await service.stageMetrics(
+            {
+              expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
+              overrides: mergedOverrides,
+              reason: stringArg(args.reason, 'reason'),
+            },
+            { agent: exec.agent, actor: 'agent', callId: exec.callId, signal: exec.signal },
+          );
+        } catch (error) {
+          throw new Error(`[${describeFailure(error).code}] ${describeFailure(error).message}`);
+        }
       },
     },
     {
@@ -233,6 +251,7 @@ export function createToolDefinitions(service, meta) {
           limit: { type: 'number', description: 'History page size, 1-100 (default 20).' },
           include_tainted: { type: 'boolean', description: 'Include tainted records (default false).' },
           ignore_constraints: { type: 'boolean', description: 'Let hard-constraint failures enter the frontier (default false).' },
+          include_outdated: { type: 'boolean', description: 'Let records from superseded metric definitions enter the frontier (default false).' },
           run_id: { type: 'string', description: 'Run id for action=get_run.' },
           record_id: { type: 'string', description: 'Record id for action=checkout_branch.' },
           commit_hash: { type: 'string', description: 'Commit hash for action=checkout_branch.' },
@@ -256,6 +275,7 @@ export function createToolDefinitions(service, meta) {
               objectives: Array.isArray(args.objectives) ? args.objectives : undefined,
               includeTainted: args.include_tainted === true,
               ignoreConstraints: args.ignore_constraints === true,
+              includeOutdated: args.include_outdated === true,
             },
             { agent: exec.agent },
           );
@@ -280,18 +300,18 @@ export function createToolDefinitions(service, meta) {
   ];
 }
 
-/** Prompt guidance injected only while a project is initialised. */
+/** Prompt guidance injected for Git repository sessions. */
 export const SYSTEM_PROMPT = `## Milestone loop
 
 This repository tracks version metrics with Milestone.
 
 1. Never edit protected baseline files (constraints, testbenches, benchmark and evaluation scripts); the tool guard rejects those writes.
-2. After changing source code, call milestone_run_eval with a hypothesis. It returns a run_id immediately and keeps working in the background; poll action="get_run" until the run succeeds or fails. Do not report metric numbers you did not receive from that tool.
-3. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
-4. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
-5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
-6. Use milestone_relock_baseline only after an explicit human request to adopt reviewed evaluation-rule changes. It never legitimizes an existing TAINTED record.
-7. Use milestone_stage_metrics when a measurement itself must be added or redefined. Staged records are not comparable with earlier ones; report the definition boundary instead of drawing a trend across it.`;
+2. During initial setup (before any VERIFIED record exists), inspect the repository and use milestone_stage_metrics if default metrics or constraints are incomplete or poorly suited; once VERIFIED runs exist, adding new metrics/constraints remains autonomous while redefining existing ones prompts the user for approval.
+3. After changing source code, call milestone_run_eval with a hypothesis. It pins the commit, returns a run_id immediately and keeps working in the background; poll action="get_run" until the run succeeds or fails. Do not report metric numbers you did not receive from that tool.
+4. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
+5. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
+6. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
+7. Use milestone_relock_baseline only to adopt human-reviewed changes to protected evaluation files (it prompts the user for approval and never legitimizes an existing TAINTED record).`;
 
 function renderInit(value) {
   const metrics = (value.metrics ?? [])
@@ -325,9 +345,15 @@ function renderStage(value) {
   const changed = (value.changed_metrics ?? [])
     .map((entry) => `${entry.name} (${entry.change})`)
     .join(', ');
+  const constraints = (value.changed_constraints ?? [])
+    .map((entry) => `${entry.id} (${entry.change})`)
+    .join(', ');
+  const tier = value.governance?.tier ? ` [governance: ${value.governance.tier}, ${value.governance.approval}]` : '';
   return [
-    `Metrics staged under baseline ${value.baseline_id} (was ${value.previous_baseline_id}).`,
-    changed ? `definitions: ${changed}` : 'no definition change was recorded',
+    `Metrics staged under baseline ${value.baseline_id} (was ${value.previous_baseline_id})${tier}.`,
+    changed ? `metrics: ${changed}` : null,
+    constraints ? `constraints: ${constraints}` : null,
+    !changed && !constraints ? 'category metadata updated' : null,
     value.uncommitted_protected_files?.length
       ? `Commit these protected changes before the next isolated evaluation: ${value.uncommitted_protected_files.join(', ')}`
       : 'No uncommitted protected-file changes.',

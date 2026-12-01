@@ -1,3 +1,5 @@
+import { metricDefinitionKey } from './pareto.js';
+
 // Identity, not first appearance, sets the colour across scopes and filters.
 export function sessionColor(id) {
   if (!id) return '#888888';
@@ -38,16 +40,24 @@ export function commitColumns(points) {
 }
 
 // Snapshot and plot order are not evaluation order (e.g. re-evaluating old commits).
-export function comparableDelta(records, selected, key) {
+export function comparableDelta(records, selected, key, options) {
   const eligible = r => r?.trust_level === 'VERIFIED' && r.constraints_passed === true && Number.isFinite(r.values?.[key]);
-  const identity = ['session_id', 'branch', 'baseline_id', 'schema_hash'];
-  if (!eligible(selected) || !identity.every(k => selected[k])) return null;
+  const useEpochs = Array.isArray(options?.epochs) && options.epochs.length > 0;
+  const required = useEpochs
+    ? ['session_id', 'branch', 'baseline_id']
+    : ['session_id', 'branch', 'baseline_id', 'schema_hash'];
+  const sameContext = useEpochs ? ['session_id', 'branch'] : required;
+  if (!eligible(selected) || !required.every(k => selected[k])) return null;
   const end = Date.parse(selected.evaluated_at);
   if (!Number.isFinite(end)) return null;
+  const selectedDef = useEpochs
+    ? metricDefinitionKey(selected.baseline_id, options.epochs, key, options)
+    : null;
   let prior = null, latest = -Infinity, ambiguous = false;
   for (const r of records) {
     const at = Date.parse(r.evaluated_at);
-    if (!eligible(r) || !identity.every(k => r[k] === selected[k]) || r.record_id === selected.record_id || !(at < end && at >= latest)) continue;
+    if (!eligible(r) || !required.every(k => r[k]) || !sameContext.every(k => r[k] === selected[k]) || r.record_id === selected.record_id || !(at < end && at >= latest)) continue;
+    if (selectedDef !== null && metricDefinitionKey(r.baseline_id, options.epochs, key, options) !== selectedDef) continue;
     ambiguous = at === latest; latest = at; prior = r;
   }
   if (!prior || ambiguous) return null;
@@ -59,24 +69,15 @@ export function comparableDelta(records, selected, key) {
 // carries per-metric signatures, so a changed extractor starts a new segment
 // instead of joining two different measurements into one trend.
 export function metricEpochs(points, epochs, metric, options = {}) {
-  // A derived metric is recomputed from stored raw values under the current
-  // formula, so its whole series is one comparable definition by construction.
-  if (options.derived) {
-    const keys = points.map(() => 'derived');
-    return { keys, boundaries: [], current: 'derived', stale: keys.map(() => false) };
-  }
-  const keyOf = (baselineId) => {
-    const epoch = (epochs ?? []).find((entry) => entry.baseline_id === baselineId);
-    const signature = epoch?.metric_hashes?.[metric];
-    // The signature alone identifies the definition: a baseline that left this
-    // metric untouched must not split its series. Missing definitions fall back
-    // to the baseline id so they are never merged silently.
-    return signature ? `s:${signature}` : `b:${baselineId ?? 'none'}`;
-  };
-  const keys = points.map(({ record }) => keyOf(record.baseline_id));
+  const keys = points.map(({ record }) => metricDefinitionKey(record?.baseline_id, epochs, metric, options));
   const boundaries = [];
   for (let i = 1; i < keys.length; i++) if (keys[i] !== keys[i - 1]) boundaries.push(i);
-  const current = keys.length ? keys[keys.length - 1] : null;
+  // Anchor the current definition to the active baseline (last epoch) when
+  // available, falling back to the last plotted point.
+  const activeId = epochs?.length ? epochs[epochs.length - 1]?.baseline_id : null;
+  const current = activeId
+    ? metricDefinitionKey(activeId, epochs, metric, options)
+    : (keys.length ? keys[keys.length - 1] : null);
   return { keys, boundaries, current, stale: keys.map((key) => key !== current) };
 }
 
@@ -86,17 +87,35 @@ export function branchColor(name) {
 }
 
 // History is a DAG, not a clock. Points are ordered so a plotted parent always
-// precedes its children; unrelated history keeps the incoming chronological
-// order as the tie-break.
+// precedes its children; repeated evaluations of the same commit stay in their
+// incoming order and complete before children of that commit are emitted.
 export function topoOrder(points) {
+  /** @type {Map<string, number[]>} */
   const byCommit = new Map();
   points.forEach((point, index) => {
     const id = point.record?.commit_id;
-    if (id && !byCommit.has(id)) byCommit.set(id, index);
+    if (!id) return;
+    if (!byCommit.has(id)) byCommit.set(id, []);
+    byCommit.get(id).push(index);
   });
-  const parents = points.map((point) => (point.record?.parents ?? [])
-    .map((id) => byCommit.get(id))
-    .filter((index) => index !== undefined));
+  for (const list of byCommit.values()) {
+    if (list.length > 1) {
+      list.sort((a, b) => {
+        const ta = Date.parse(points[a].record?.evaluated_at ?? '');
+        const tb = Date.parse(points[b].record?.evaluated_at ?? '');
+        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+        return a - b;
+      });
+    }
+  }
+  const parents = points.map((point, index) => {
+    const id = point.record?.commit_id;
+    const sameCommit = id ? byCommit.get(id) ?? [] : [];
+    const pos = sameCommit.indexOf(index);
+    if (pos > 0) return [sameCommit[pos - 1]];
+    return (point.record?.parents ?? [])
+      .flatMap((parentId) => byCommit.get(parentId) ?? []);
+  });
   const emitted = new Set();
   const order = [];
   while (order.length < points.length) {
@@ -110,26 +129,30 @@ export function topoOrder(points) {
   return order.map((index) => points[index]);
 }
 
-// Parent edges, falling back to the same branch and then the previous point so
-// a shallow or partially plotted history still draws a walkable line.
+// Parent edges, linking repeated evaluations of one commit sequentially and
+// connecting child commits from the most recent evaluation of their parent.
 export function branchEdges(points) {
-  const byCommit = new Map();
-  points.forEach((point, index) => {
-    const id = point.record?.commit_id;
-    if (id && !byCommit.has(id)) byCommit.set(id, index);
-  });
+  const latestByCommit = new Map();
   const lastOnBranch = new Map();
   const edges = [];
   points.forEach((point, index) => {
     const record = point.record ?? {};
+    const id = record.commit_id;
     const branch = record.branch || '';
-    const plottedParents = (record.parents ?? []).map((id) => byCommit.get(id))
+    if (id && latestByCommit.has(id)) {
+      edges.push({ from: latestByCommit.get(id), to: index, branch });
+      latestByCommit.set(id, index);
+      lastOnBranch.set(branch, index);
+      return;
+    }
+    const plottedParents = (record.parents ?? []).map((parentId) => latestByCommit.get(parentId))
       .filter((parent) => parent !== undefined && parent < index);
     const source = plottedParents.length > 0
       ? plottedParents[0]
       : lastOnBranch.has(branch) ? lastOnBranch.get(branch) : index > 0 ? index - 1 : -1;
     for (const parent of plottedParents) edges.push({ from: parent, to: index, branch });
     if (plottedParents.length === 0 && source >= 0) edges.push({ from: source, to: index, branch });
+    if (id) latestByCommit.set(id, index);
     lastOnBranch.set(branch, index);
   });
   return edges;
@@ -164,18 +187,19 @@ export function eligibleRecord(record) {
 const better = (goal, a, b) => (goal === 'maximize' ? a > b : a < b);
 
 /**
- * Running best of Y in history order, aligned with `points`. Ineligible points
- * neither set nor reset the best; `best` is the index of the overall winner.
+ * Running best of Y in history order, aligned with `points`. Ineligible or
+ * outdated-epoch points neither set nor reset the best; `best` is the index of
+ * the overall winner in the active metric epoch.
  */
-export function bestSoFar(points, goal) {
+export function bestSoFar(points, goal, stale) {
   const series = new Array(points.length).fill(null);
   if (goal !== 'minimize' && goal !== 'maximize') return { series, best: -1 };
   const order = points.map((_, i) => i).sort((a, b) => points[a].order - points[b].order);
   let best = -1;
   for (const i of order) {
     const { y, record } = points[i];
-    if (eligibleRecord(record) && typeof y === 'number' && Number.isFinite(y) && (best < 0 || better(goal, y, points[best].y))) best = i;
-    series[i] = best < 0 ? null : points[best].y;
+    if (!stale?.[i] && eligibleRecord(record) && typeof y === 'number' && Number.isFinite(y) && (best < 0 || better(goal, y, points[best].y))) best = i;
+    series[i] = best < 0 || stale?.[i] ? null : points[best].y;
   }
   return { series, best };
 }
@@ -183,15 +207,15 @@ export function bestSoFar(points, goal) {
 /**
  * Two-dimensional Pareto frontier of the plotted points, returned as point
  * indices sorted by X. The snapshot frontier spans every objective and is not
- * the frontier of the two axes on screen.
+ * the frontier of the two axes on screen. Outdated metric definitions are excluded.
  */
-export function frontier2d(points, goalX, goalY) {
+export function frontier2d(points, goalX, goalY, stale) {
   const goals = [goalX, goalY];
   if (!goals.every((goal) => goal === 'minimize' || goal === 'maximize')) return [];
   const sign = goals.map((goal) => (goal === 'maximize' ? -1 : 1));
   const candidates = [];
   points.forEach((point, i) => {
-    if (eligibleRecord(point.record) && Number.isFinite(point.x) && Number.isFinite(point.y)) candidates.push({ i, v: [point.x * sign[0], point.y * sign[1]] });
+    if (!stale?.[i] && eligibleRecord(point.record) && Number.isFinite(point.x) && Number.isFinite(point.y)) candidates.push({ i, v: [point.x * sign[0], point.y * sign[1]] });
   });
   const dominated = (a, b) => b.v[0] <= a.v[0] && b.v[1] <= a.v[1] && (b.v[0] < a.v[0] || b.v[1] < a.v[1]);
   const seen = new Set();

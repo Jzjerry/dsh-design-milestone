@@ -110,17 +110,23 @@ export function createPlot(React, ChartJS) {
     const columns = byCommit ? commitColumns(points) : null;
     // Segment the series by metric definition: values measured under two
     // different extractors are not one comparable trend.
-    const epochState = yMeta ? metricEpochs(points, data.metric_epochs, yMeta.key, { derived: yMeta.kind === 'derived' }) : null;
-    const selectedEpochStale = Boolean(selectedPoint && epochState)
-      && epochState.stale[points.indexOf(selectedPoint)];
+    const epochState = yMeta
+      ? metricEpochs(points, data.metric_epochs, yMeta.key, { derived: yMeta.kind === 'derived', rawDeps: yMeta.rawDeps })
+      : null;
+    const epochX = isScatter && xMeta?.source === 'value'
+      ? metricEpochs(points, data.metric_epochs, xMeta.key, { derived: xMeta.kind === 'derived', rawDeps: xMeta.rawDeps })
+      : null;
+    const staleMask = points.map((_, i) => Boolean(epochState?.stale[i] || epochX?.stale[i]));
+    const selectedIndex = selectedPoint ? points.indexOf(selectedPoint) : -1;
+    const selectedEpochStale = selectedIndex >= 0 && staleMask[selectedIndex];
     const xLogOk = (isScatter || activeX !== COMMIT_KEY) && xMeta?.source !== 'time' && logApplicable(points.map(({ x }) => x));
     const yLogOk = yMeta?.source !== 'time' && logApplicable(points.map(({ y }) => y));
     const xLog = xScale === 'log' && xLogOk;
     const yLog = yScale === 'log' && yLogOk;
     const goalX = isScatter ? xMeta?.goal : 'none';
     const goalY = yMeta?.goal || 'none';
-    const best = bestSoFar(points, goalY);
-    const frontier = isScatter ? frontier2d(points, goalX, goalY) : [];
+    const best = bestSoFar(points, goalY, staleMask);
+    const frontier = isScatter ? frontier2d(points, goalX, goalY, staleMask) : [];
     const corner = isScatter ? idealCorner(goalX, goalY) : null;
     const pathOrder = isScatter ? history : points.map((_, i) => i);
     const tail = history.slice(-5);
@@ -139,11 +145,13 @@ export function createPlot(React, ChartJS) {
     const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions, showFrontier,
       points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed, record.baseline_id]),
       epochState?.keys,
+      epochX?.keys,
       edges.map((edge) => [edge.from, edge.to, edge.branch]),
     ]);
     const chartRef = React.useRef(null);
     const markRef = React.useRef(null);
     const hashRef = React.useRef(null);
+    const panSuppressionRef = React.useRef(0);
     const previousCue = React.useRef(cue);
 
     React.useEffect(() => {
@@ -166,7 +174,7 @@ export function createPlot(React, ChartJS) {
         : kind[i] === 'fail' ? pal.bad : kind[i] === 'best' ? (skin === 'native' ? pal.accent : pal.accent2) : pal.point;
       // A superseded definition is tinted down, never recoloured into the
       // current segment's identity.
-      const staleEpoch = epochState?.stale ?? points.map(() => false);
+      const staleEpoch = staleMask;
       const stroke = points.map((_, i) => {
         const alpha = fade(i) * (staleEpoch[i] ? 0.45 : 1) * (kind[i] === 'plain' && isScatter && skin === 'native' ? 0.6 : 1);
         return withAlpha(staleEpoch[i] ? pal.muted : baseColor(i), alpha);
@@ -218,7 +226,7 @@ export function createPlot(React, ChartJS) {
       const commits = columns && commitViewport(columns.labels);
       const xLimits = commits?.limits ?? axisLimits(points.map(({ x }) => x), xLog);
       const yLimits = axisLimits(points.map(({ y }) => y), yLog);
-      const prior = previousPoints(points);
+      const prior = previousPoints(points, { xKeys: epochX?.keys, yKeys: epochState?.keys });
       const latestReading = latestIndex >= 0 ? points[latestIndex] : null;
       const bestReading = best.best >= 0 ? points[best.best] : null;
       const tag = { native: [t('plot.best'), ''], lab: ['BEST ', 'NOW '], paper: [t('plot.bestHand'), t('plot.nowHand')] }[skin] || ['', ''];
@@ -233,6 +241,7 @@ export function createPlot(React, ChartJS) {
           interaction: { mode: 'nearest', intersect: true },
           font: { family: font },
           onClick: (_event, hits, instance) => {
+            if (Date.now() < panSuppressionRef.current) return;
             const hit = hits[0];
             if (hit) onSelectRef.current?.(instance.data.datasets[hit.datasetIndex].data[hit.index].record.record_id);
           },
@@ -251,9 +260,16 @@ export function createPlot(React, ChartJS) {
                 latest: latestReading ? `${tag[1]}${isScatter ? shortCommit(latestReading.record) : formatValue(latestReading.y)}` : '',
               },
             },
-            zoom: viewportGestures({ x: xLimits, y: yLimits }, ({ chart: instance }) => {
-              if (chartRef.current === instance) setZoomed(instance.isZoomedOrPanned());
-            }),
+            zoom: viewportGestures(
+              { x: xLimits, y: yLimits },
+              ({ chart: instance }) => {
+                panSuppressionRef.current = Date.now() + 140;
+                if (chartRef.current === instance) setZoomed(instance.isZoomedOrPanned());
+              },
+              () => {
+                panSuppressionRef.current = Date.now() + 500;
+              },
+            ),
             tooltip: {
               backgroundColor: pal.tipBg, titleColor: pal.tipInk, bodyColor: pal.tipInk, footerColor: pal.tipInk,
               borderColor: skin === 'lab' ? pal.trace : skin === 'paper' ? pal.ink : 'transparent', borderWidth: skin === 'native' ? 0 : 1,
@@ -359,9 +375,15 @@ export function createPlot(React, ChartJS) {
     const latestRecord = latestIndex >= 0 ? points[latestIndex].record : null;
     const current = selected || latestRecord;
     const currentPoint = selected ? selectedPoint : (latestIndex >= 0 ? points[latestIndex] : null);
-    const prior = previousPoints(points);
+    const prior = previousPoints(points, { xKeys: epochX?.keys, yKeys: epochState?.keys });
     const before = current ? prior.get(current.record_id) : null;
-    const strict = current && yMeta ? comparableDelta(records, current, activeY) : null;
+    const strict = current && yMeta
+      ? comparableDelta(records, current, activeY, {
+          epochs: data.metric_epochs,
+          derived: yMeta.kind === 'derived',
+          rawDeps: yMeta.rawDeps,
+        })
+      : null;
     const dY = strict ? { delta: strict.delta, record: strict.record } : before?.dy != null ? { delta: before.dy, record: before.point.record } : null;
     const dX = isScatter && before?.dx != null ? { delta: before.dx, record: before.point.record } : null;
     const readX = currentPoint ? currentPoint.x : current ? axisValue(current, xMeta) : null;

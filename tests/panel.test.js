@@ -56,20 +56,25 @@ test('rightbar body and title use the tab implementation ID, not its kind', asyn
 });
 
 test('panel uses the authenticated Connection, and only resolves existing Agents', async () => {
-  let route;
+  const routes = new Map();
   const agent = { id: 'live' };
   const lookedUp = [];
   const loaded = [];
+  const relocked = [];
   const services = {
-    connection: { fetch: { register: value => { route = value; return async () => {}; } } },
+    connection: { fetch: { register: value => { routes.set(value.path, value); return async () => {}; } } },
     agents: { get: id => { lookedUp.push(id); return id === agent.id ? agent : undefined; } },
     webServer: { register: () => assert.fail('must not register a public HTTP route') },
   };
   const ctx = { get: key => services[key] };
-  const service = { panelSnapshot: async ({ agent }) => { loaded.push(agent); return { ok: true }; } };
+  const service = {
+    panelSnapshot: async ({ agent }) => { loaded.push(agent); return { ok: true }; },
+    relockBaseline: async (input, meta) => { relocked.push({ input, meta }); return { baseline_id: 'base_new' }; },
+  };
   assert.equal(registerPanelRoute({ ctx: { get: key => key === 'connection' ? undefined : ctx.get(key) }, service }), undefined);
   assert.equal(typeof registerPanelRoute({ ctx, service }), 'function');
-  assert.equal(route.path, '/api/milestone/snapshot');
+  const route = routes.get('/api/milestone/snapshot');
+  assert.ok(route);
   assert.deepEqual(route.methods, ['GET']);
   const url = `http://localhost${route.path}`;
   assert.equal((await route.fetch(new Request(url))).status, 400);
@@ -80,6 +85,20 @@ test('panel uses the authenticated Connection, and only resolves existing Agents
   assert.deepEqual(await response.json(), { ok: true });
   assert.deepEqual(lookedUp, ['missing', 'live']);
   assert.strictEqual(loaded[0], agent);
+
+  const relockRoute = routes.get('/api/milestone/relock');
+  assert.ok(relockRoute);
+  assert.deepEqual(relockRoute.methods, ['POST']);
+  const relockUrl = `http://localhost${relockRoute.path}`;
+  assert.equal((await relockRoute.fetch(new Request(relockUrl, { method: 'POST', body: '{bad' }))).status, 400);
+  const relockRes = await relockRoute.fetch(new Request(relockUrl, {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 'live', expectedBaselineId: 'base_old', reason: 'human verified' }),
+  }));
+  assert.equal(relockRes.status, 200);
+  assert.deepEqual(await relockRes.json(), { ok: true, baseline_id: 'base_new' });
+  assert.equal(relocked[0].meta.actor, 'human');
+  assert.strictEqual(relocked[0].meta.agent, agent);
 });
 
 test('chart offers the commit axis on X only and every metric on both real axes', () => {
@@ -291,4 +310,10 @@ test('the previous point follows commit order, not array order', () => {
   assert.equal(previous.get('b').dx, 1);
   assert.equal(previous.get('c').dy, 8);
   assert.equal(previous.get('c').point.record.record_id, 'b');
+
+  // Across a metric epoch boundary (`c` at index 0 has a new Y signature), dy is suppressed.
+  const splitPrevious = previousPoints(points, { yKeys: ['e2', 'e1', 'e1'] });
+  assert.equal(splitPrevious.get('b').dy, 12);
+  assert.equal(splitPrevious.get('c').dy, null);
+  assert.equal(splitPrevious.get('c').dx, 1);
 });

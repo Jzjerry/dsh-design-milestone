@@ -275,8 +275,9 @@ export const overlayPlugin = {
     for (const cut of cfg.epochBreaks ?? []) {
       const before = pts[cut - 1], after = pts[cut];
       if (!before || !after || before.skip || after.skip) continue;
-      const x = (before.x + after.x) / 2;
-      if (!Number.isFinite(x) || x < area.left || x > area.right) continue;
+      const rawX = before.x === after.x ? Math.max(area.left + 2, after.x - 6) : (before.x + after.x) / 2;
+      if (!Number.isFinite(rawX) || rawX < area.left || rawX > area.right) continue;
+      const x = rawX;
       ctx.save();
       style(ctx, skin === 'lab'
         ? { color: pal.accent2, width: 1, alpha: 0.75, dash: [4, 3], glow: pal.glow }

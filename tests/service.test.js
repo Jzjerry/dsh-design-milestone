@@ -407,7 +407,17 @@ test('the protection guard denies baseline writes and allows source edits', asyn
   // The preset protects `tests/**`, so a test file is a baseline file too.
   assert.ok(service.protectionDenial(AGENT, 'write', { file_path: 'tests/unit.test.js' }));
   assert.ok(service.protectionDenial(AGENT, 'edit', { file_path: '.dsh/milestone/schema.json' }));
+  assert.ok(service.protectionDenial(AGENT, 'delete_file', { path: 'scripts/milestone/eval.mjs' }));
   assert.ok(service.protectionDenial(AGENT, 'write', { path: path.join(repo.root, 'scripts/milestone/eval.mjs') }));
+  assert.ok(service.protectionDenial(AGENT, 'apply_patch', {
+    input: '*** Begin Patch\n*** Update File: scripts/milestone/eval.mjs\n@@\n-old\n+new\n*** End Patch\n',
+  }));
+  assert.ok(service.protectionDenial(AGENT, 'apply_patch', {
+    patch: '--- a/.dsh/milestone/schema.json\n+++ b/.dsh/milestone/schema.json\n@@ -1 +1 @@\n-{}\n+{"x":1}\n',
+  }));
+  assert.equal(service.protectionDenial(AGENT, 'apply_patch', {
+    input: '*** Begin Patch\n*** Update File: src/app.js\n@@\n-old\n+new\n*** End Patch\n',
+  }), undefined);
 });
 
 test('sandboxed runs use a self-contained clone with local Git metadata', async () => {
@@ -517,4 +527,293 @@ test('a checkout without a local journal hydrates it from the sidecar note', asy
   assert.equal(snapshot.initialized, true);
   assert.equal(snapshot.records.length, 1);
   assert.ok(await fs.readFile(path.join(repo.root, '.dsh/milestone/records.jsonl'), 'utf8'));
+});
+
+test('tiered metric governance lets bootstrap and additive changes run autonomously, gating breaking edits', async () => {
+  const approvals = [];
+  let allowApproval = false;
+  const repo = await makeRepo();
+  const service = new MilestoneService({
+    fs,
+    exec: makeExec(),
+    config: { milestoneDir: '.dsh/milestone' },
+    logger: silentLogger,
+    resolveWorkingDirectory: async () => repo.root,
+    confirmGovernance: async (request) => {
+      approvals.push(request);
+      return { approved: allowApproval, reason: allowApproval ? 'ok' : 'denied in test' };
+    },
+  });
+  const init = await initWithTemplate(repo, service);
+  const tools = new Map(createToolDefinitions(service, { version: '0.1.0' }).map((t) => [t.name, t]));
+  const stageTool = tools.get('milestone_stage_metrics');
+  const relockTool = tools.get('milestone_relock_baseline');
+
+  // 1. Bootstrap tier (0 VERIFIED runs): redefining an existing metric & adding constraints is autonomous.
+  const boot = await stageTool.execute(
+    {
+      expected_baseline_id: init.baseline_id,
+      reason: 'Calibrate initial code_files goal before any verified baseline run exists',
+      raw_metrics: { code_files: { label: 'Tracked source files', unit: 'files', goal: 'minimize' } },
+      add_constraints: ['code_files >= 1'],
+    },
+    { agent: AGENT, callId: 'call_boot' },
+  );
+  assert.equal(boot.governance_tier, 'bootstrap');
+  assert.equal(boot.approval, 'autonomous');
+  assert.equal(approvals.length, 0);
+
+  // Direct relock by Agent always requires review, even before VERIFIED runs.
+  const schemaPath = path.join(repo.root, '.dsh/milestone/schema.json');
+  const edited = JSON.parse(await fs.readFile(schemaPath, 'utf8'));
+  edited.project = 'Renamed directly';
+  await fs.writeFile(schemaPath, `${JSON.stringify(edited, null, 2)}\n`);
+  await assert.rejects(
+    () => relockTool.execute(
+      { expected_baseline_id: boot.baseline_id, reason: 'Attempt unapproved direct relock' },
+      { agent: AGENT, callId: 'call_relock_deny' },
+    ),
+    /APPROVAL_REQUIRED/,
+  );
+  assert.equal(approvals.length, 1);
+
+  allowApproval = true;
+  const approvedRelock = await relockTool.execute(
+    { expected_baseline_id: boot.baseline_id, reason: 'Human approved direct relock' },
+    { agent: AGENT, callId: 'call_relock_ok' },
+  );
+  assert.equal(approvedRelock.approval, 'user-approved');
+
+  // Record a VERIFIED run to leave the bootstrap phase.
+  const firstRun = await service.runEval(
+    { hypothesis: 'Establish first verified run' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(firstRun.record.trust_level, 'VERIFIED');
+
+  // 2. Additive tier (after VERIFIED history): adding new metrics + constraints is autonomous.
+  allowApproval = false;
+  const beforeAdditiveCount = approvals.length;
+  const additive = await stageTool.execute(
+    {
+      expected_baseline_id: approvedRelock.baseline_id,
+      reason: 'Add derived density metric and non-breaking constraint',
+      derived_metrics: { loc_per_file: { expr: 'total_loc / code_files', unit: 'lines/file', goal: 'minimize' } },
+      add_constraints: ['loc_per_file > 0'],
+    },
+    { agent: AGENT, callId: 'call_add' },
+  );
+  assert.equal(additive.governance_tier, 'additive');
+  assert.equal(additive.approval, 'autonomous');
+  assert.equal(approvals.length, beforeAdditiveCount);
+
+  // An additive request cannot silently launder an unapproved protected-file tamper.
+  const evalPath = path.join(repo.root, 'scripts/milestone/eval.mjs');
+  const cleanEval = await fs.readFile(evalPath, 'utf8');
+  await fs.appendFile(evalPath, '\n// unapproved edit\n', 'utf8');
+  await assert.rejects(
+    () => stageTool.execute(
+      {
+        expected_baseline_id: additive.baseline_id,
+        reason: 'Attempt additive metric while eval.mjs is tampered',
+        derived_metrics: { extra_metric: { expr: 'total_loc + 1', unit: 'lines', goal: 'none' } },
+      },
+      { agent: AGENT, callId: 'call_tamper_launder' },
+    ),
+    /APPROVAL_REQUIRED/,
+  );
+  await fs.writeFile(evalPath, cleanEval, 'utf8');
+
+  // 3. Review-required tier: modifying or removing an existing metric fails closed without touching schema.json.
+  const diskBefore = await fs.readFile(schemaPath, 'utf8');
+  await assert.rejects(
+    () => stageTool.execute(
+      {
+        expected_baseline_id: additive.baseline_id,
+        reason: 'Try flipping goal of existing metric without approval',
+        raw_metrics: { total_loc: { goal: 'maximize' } },
+      },
+      { agent: AGENT, callId: 'call_break_deny' },
+    ),
+    /APPROVAL_REQUIRED/,
+  );
+  assert.equal(await fs.readFile(schemaPath, 'utf8'), diskBefore, 'schema.json must stay untouched when rejected');
+
+  allowApproval = true;
+  const approvedBreak = await stageTool.execute(
+    {
+      expected_baseline_id: additive.baseline_id,
+      reason: 'Flip goal with explicit human approval',
+      raw_metrics: { total_loc: { goal: 'maximize' } },
+      remove_metrics: ['loc_per_file'],
+      constraints: ['test_pass_rate >= 1.0'],
+    },
+    { agent: AGENT, callId: 'call_break_ok' },
+  );
+  assert.equal(approvedBreak.governance_tier, 'review_required');
+  assert.equal(approvedBreak.approval, 'user-approved');
+});
+
+test('Pareto frontier isolates superseded raw and transitive-derived metric epochs', async () => {
+  const { repo, service } = await setup();
+  const init = await initWithTemplate(repo, service);
+
+  // Add a derived objective `loc_per_file` before the first run.
+  const b1 = await service.stageMetrics(
+    {
+      expectedBaselineId: init.baseline_id,
+      reason: 'Track loc_per_file as a minimize objective',
+      overrides: {
+        derived_metrics: { loc_per_file: { expr: 'total_loc / code_files', unit: 'lines/file', goal: 'minimize' } },
+      },
+    },
+    { agent: AGENT },
+  );
+
+  const writeStatsScript = (payload) => [
+    "import fs from 'node:fs';",
+    "fs.mkdirSync('.dsh/milestone/eval-out', { recursive: true });",
+    `fs.writeFileSync('.dsh/milestone/eval-out/code-stats.json', JSON.stringify(${JSON.stringify(payload)}));`,
+  ].join('\n');
+
+  await repo.write('scripts/milestone/eval.mjs', writeStatsScript({
+    total_loc: 4,
+    code_files: 2,
+    max_file_loc: 4,
+    test_pass_rate: 1,
+  }));
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'epoch 1 report');
+  const b1Relocked = await service.relockBaseline(
+    { expectedBaselineId: b1.baseline_id, reason: 'Lock epoch 1 evaluator' },
+    { agent: AGENT },
+  );
+  const oldRun = await service.runEval({ hypothesis: 'Epoch 1 measurement' }, { agent: AGENT, sessionId: AGENT.id });
+  assert.equal(oldRun.record.trust_level, 'VERIFIED');
+
+  // Change ONLY the derived formula (not raw extractors): oldRun remains comparable and stays on the frontier.
+  const b2 = await service.stageMetrics(
+    {
+      expectedBaselineId: b1Relocked.baseline_id,
+      reason: 'Scale derived metric without altering raw extractors',
+      overrides: {
+        derived_metrics: { loc_per_file: { expr: '(total_loc * 2) / code_files', unit: 'lines/file', goal: 'minimize' } },
+      },
+    },
+    { agent: AGENT },
+  );
+  const afterFormulaChange = await service.queryPareto({ objectives: [{ metric: 'loc_per_file' }] }, { agent: AGENT });
+  assert.deepEqual(afterFormulaChange.frontier.map((r) => r.record_id), [oldRun.record.record_id]);
+
+  // Now change the underlying raw extractor for `total_loc` and emit a larger number in Epoch 2.
+  await repo.write('scripts/milestone/eval.mjs', writeStatsScript({
+    measured_loc: 100,
+    code_files: 2,
+    max_file_loc: 50,
+    test_pass_rate: 1,
+  }));
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'epoch 2 report');
+  await service.stageMetrics(
+    {
+      expectedBaselineId: b2.baseline_id,
+      reason: 'Switch total_loc to measured_loc JSON field',
+      overrides: {
+        raw_metrics: { total_loc: { extractor: { path: '$.measured_loc' } } },
+      },
+    },
+    { agent: AGENT },
+  );
+  const newRun = await service.runEval({ hypothesis: 'Epoch 2 measurement' }, { agent: AGENT, sessionId: AGENT.id });
+  assert.equal(newRun.record.trust_level, 'VERIFIED');
+
+  // Even on derived-only objective `loc_per_file`, oldRun's raw dependency `total_loc` changed extractor!
+  const derivedPareto = await service.queryPareto({ objectives: [{ metric: 'loc_per_file' }] }, { agent: AGENT });
+  assert.deepEqual(derivedPareto.frontier.map((r) => r.record_id), [newRun.record.record_id]);
+  assert.ok(derivedPareto.excluded.some((e) => e.record_id === oldRun.record.record_id && e.reason === 'OUTDATED_DEFINITION'));
+
+  const withOutdated = await service.queryPareto(
+    { objectives: [{ metric: 'loc_per_file' }], includeOutdated: true },
+    { agent: AGENT },
+  );
+  assert.deepEqual(withOutdated.frontier.map((r) => r.record_id), [oldRun.record.record_id]);
+
+  const snap = await service.panelSnapshot({ agent: AGENT });
+  assert.deepEqual(snap.frontier, [newRun.record.record_id]);
+  assert.ok(snap.excluded.some((e) => e.record_id === oldRun.record.record_id && e.reason === 'OUTDATED_DEFINITION'));
+});
+
+test('derived metrics evaluate in dependency order, clear stale values on domain error, and re-check constraints', async () => {
+  const { repo, service } = await setup();
+  const init = await initWithTemplate(repo, service);
+
+  // Declare `outer` BEFORE `inner` in object key order to exercise topological evaluation.
+  const staged = await service.stageMetrics(
+    {
+      expectedBaselineId: init.baseline_id,
+      reason: 'Add reverse-ordered derived chain',
+      overrides: {
+        derived_metrics: {
+          outer: { expr: 'inner + 5', unit: 'lines', goal: 'minimize' },
+          inner: { expr: 'total_loc * 2', unit: 'lines', goal: 'none' },
+        },
+        add_constraints: [{ id: 'outer_pos', expr: 'outer > 0', severity: 'hard' }],
+      },
+    },
+    { agent: AGENT },
+  );
+
+  const run = await service.runEval({ hypothesis: 'Run with chained derived metrics' }, { agent: AGENT, sessionId: AGENT.id });
+  assert.equal(run.record.values.outer, run.record.values.total_loc * 2 + 5);
+  assert.equal(run.record.constraints_passed, true);
+
+  // Now alter `inner` so it divides by zero -> `inner` and `outer` become null, and `outer > 0` fails!
+  await service.stageMetrics(
+    {
+      expectedBaselineId: staged.baseline_id,
+      reason: 'Force domain error to verify null override and constraint re-check',
+      overrides: {
+        derived_metrics: {
+          inner: { expr: 'total_loc / 0', unit: 'lines', goal: 'none' },
+        },
+      },
+    },
+    { agent: AGENT },
+  );
+
+  const fetched = await service.getRun({ runId: run.run_id }, { agent: AGENT });
+  assert.equal(fetched.record.values.inner, null);
+  assert.equal(fetched.record.values.outer, null);
+  assert.equal(fetched.record.constraints_passed, false);
+  assert.ok(fetched.record.failed_constraints.includes('outer_pos'));
+});
+
+test('dirtying the working tree after a background run starts does not taint the pinned commit', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  await repo.write('scripts/milestone/eval.mjs', [
+    "import { spawnSync } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 350)']);",
+    "fs.mkdirSync('.dsh/milestone/eval-out', { recursive: true });",
+    "fs.writeFileSync('.dsh/milestone/eval-out/code-stats.json', JSON.stringify({ total_loc: 12, code_files: 1, max_file_loc: 12, test_pass_rate: 1 }));",
+  ].join('\n'));
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'pinned slow eval');
+  const state = await service.projectState(AGENT);
+  await service.relockBaseline(
+    { expectedBaselineId: state.index.baseline.baseline_id, reason: 'Lock slow eval script' },
+    { agent: AGENT },
+  );
+
+  const runTool = createToolDefinitions(service, { version: '0.1.0' }).find((t) => t.name === 'milestone_run_eval');
+  const started = await runTool.execute({ hypothesis: 'Background run pinned before edits' }, { agent: AGENT });
+  assert.equal(started.status, 'running');
+
+  // Immediately modify the working tree while the background run is still executing!
+  await repo.write('scratch-during-eval.js', 'export const editedWhileRunning = true;\n');
+
+  const settled = await waitForRun(service, started.run_id);
+  assert.equal(settled.status, 'succeeded');
+  assert.equal(settled.record.trust_level, 'VERIFIED');
 });

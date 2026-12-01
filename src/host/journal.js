@@ -30,6 +30,8 @@ export class Journal {
     this.events = [];
     /** @type {Promise<unknown>} */
     this.chain = Promise.resolve();
+    /** @type {number | bigint | null} */
+    this.fileIno = null;
     this.warnings = [];
   }
 
@@ -42,9 +44,12 @@ export class Journal {
   async load() {
     let text = '';
     try {
+      const stat = await this.fs.stat(this.file);
+      this.fileIno = stat.ino ?? null;
       text = await this.fs.readFile(this.file, 'utf8');
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
+      this.fileIno = null;
       // Absent journal: do not create directories for a repository that never
       // initialised Milestone. The first append creates the directory.
       return;
@@ -100,6 +105,10 @@ export class Journal {
       const line = `${JSON.stringify(event)}\n`;
       await this.fs.mkdir(this.dir, { recursive: true });
       await this.fs.appendFile(this.file, line, 'utf8');
+      if (this.fileIno === null) {
+        const stat = await this.fs.stat(this.file).catch(() => null);
+        this.fileIno = stat?.ino ?? null;
+      }
       this.events.push(event);
       return event;
     };

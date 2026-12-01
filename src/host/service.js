@@ -10,8 +10,8 @@ import { ErrorCode, MilestoneError, fail } from '../shared/errors.js';
 import { rankRecords } from '../shared/pareto.js';
 import { withTelemetryTotals } from '../shared/telemetry-totals.js';
 import { coerceValue, readArtifact, runExtractor } from './extract.js';
-import { compileExpression, evaluateExpression } from './formula.js';
-import { canonicalJson, isContained, resolveInside, sha256, shortHash, truncate, writeFileAtomic } from './fsutil.js';
+import { compileAll, compileExpression, evaluateExpression } from './formula.js';
+import { canonicalJson, isContained, resolveInside, sha256, sha256Bytes, shortHash, truncate, writeFileAtomic } from './fsutil.js';
 import { Git } from './git.js';
 import { Journal } from './journal.js';
 import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection.js';
@@ -36,9 +36,18 @@ export class MilestoneService {
    *   telemetry?: (input: { sessionId?: string }) => Promise<Record<string, unknown> | null>,
    *   sessionTimeline?: (sessionId?: string) => readonly { at: number, turns: number, tokens: number, elapsed_ms: number | null }[] | null,
    *   sessionEvents?: (sessionId: string) => Promise<{ createdAt: number, events: readonly any[] } | null>,
+   *   confirmGovernance?: (request: {
+   *     kind: 'relock_baseline' | 'stage_metrics',
+   *     agent: unknown,
+   *     callId?: string,
+   *     signal?: AbortSignal,
+   *     reason: string,
+   *     summary: { en: string, zh: string },
+   *     detail: string,
+   *   }) => Promise<{ approved: boolean, reason?: string }>,
    * }} options
    */
-  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry, sessionTimeline, sessionEvents }) {
+  constructor({ fs, exec, config, logger, resolveWorkingDirectory, telemetry, sessionTimeline, sessionEvents, confirmGovernance }) {
     this.fs = fs;
     this.exec = exec;
     this.sandboxAvailable = exec.sandboxAvailable === true;
@@ -48,16 +57,83 @@ export class MilestoneService {
     this.telemetry = telemetry;
     this.sessionTimeline = sessionTimeline;
     this.sessionEvents = sessionEvents;
+    this.confirmGovernance = confirmGovernance;
     /** @type {Map<string, { promise: Promise<unknown>, startedAt: string }>} */
     this.activeRuns = new Map();
     /** @type {Map<string, import('./protection.js').ProtectedMatcher>} */
     this.matchers = new Map();
+    /** @type {Map<string, import('./protection.js').ProtectedMatcher>} */
+    this.repoMatchers = new Map();
     /** @type {Map<string, string>} */
     this.repoRoots = new Map();
+    /** @type {Set<string>} */
+    this.nonGitAgents = new Set();
+    /** @type {Map<string, Journal>} */
+    this.journals = new Map();
+    /** @type {Map<string, Promise<Journal>>} */
+    this.journalOpens = new Map();
+    /** @type {Map<string, Promise<unknown>>} */
+    this.repoLocks = new Map();
   }
 
   get journalDir() {
     return this.config.milestoneDir ?? JOURNAL_DIR;
+  }
+
+  /**
+   * Serialize repository-mutating critical sections (init, commit pinning,
+   * baseline relocking, note publication) per Git root.
+   *
+   * @template T
+   * @param {string} repoRoot
+   * @param {() => Promise<T>} task
+   * @returns {Promise<T>}
+   */
+  withRepoLock(repoRoot, task) {
+    const key = path.resolve(repoRoot);
+    const previous = this.repoLocks.get(key) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    const tracked = next.catch(() => undefined).finally(() => {
+      if (this.repoLocks.get(key) === tracked) this.repoLocks.delete(key);
+    });
+    this.repoLocks.set(key, tracked);
+    return next;
+  }
+
+  /**
+   * Return the shared in-memory Journal for `dir`, reloading only if the file
+   * on disk was deleted or replaced (different inode) since it was opened.
+   *
+   * @param {string} dir
+   * @param {string} repoId
+   */
+  async openJournal(dir, repoId) {
+    const key = path.resolve(dir);
+    const pending = this.journalOpens.get(key);
+    if (pending) return pending;
+
+    const recordsFile = path.join(dir, 'records.jsonl');
+    const stat = await this.fs.stat(recordsFile).catch(() => null);
+    const cached = this.journals.get(key);
+    if (
+      cached &&
+      cached.repoId === repoId &&
+      ((stat === null && cached.fileIno === null && cached.events.length === 0) ||
+        (stat !== null && cached.fileIno !== null && cached.fileIno === stat.ino))
+    ) {
+      return cached;
+    }
+
+    const opening = Journal.open({ fs: this.fs, dir, repoId })
+      .then((journal) => {
+        this.journals.set(key, journal);
+        return journal;
+      })
+      .finally(() => {
+        if (this.journalOpens.get(key) === opening) this.journalOpens.delete(key);
+      });
+    this.journalOpens.set(key, opening);
+    return opening;
   }
 
   /**
@@ -73,11 +149,19 @@ export class MilestoneService {
         cause: error instanceof Error ? error.message : String(error),
       });
     }
-    const git = await Git.discover(this.exec, cwd);
+    const key = agentKey(agent);
+    let git;
+    try {
+      git = await Git.discover(this.exec, cwd);
+    } catch (error) {
+      if (key) this.nonGitAgents.add(key);
+      throw error;
+    }
+    if (key) this.nonGitAgents.delete(key);
     const repoId = await git.repoId();
     const dir = path.join(git.root, this.journalDir);
     await this.hydrateFromNotes(git, dir).catch(() => {});
-    const journal = await Journal.open({ fs: this.fs, dir, repoId });
+    const journal = await this.openJournal(dir, repoId);
     return { git, repoId, dir, journal, cwd };
   }
 
@@ -188,18 +272,38 @@ export class MilestoneService {
   }
 
   cacheMatcher(agent, repoRoot, schema) {
+    const matcher = buildMatcher(schema?.eval_pipeline?.protected_files ?? []);
+    const normalizedRoot = path.resolve(repoRoot);
+    this.repoMatchers.set(normalizedRoot, matcher);
     const key = agentKey(agent);
     if (key) {
-      this.matchers.set(key, buildMatcher(schema?.eval_pipeline?.protected_files ?? []));
-      this.repoRoots.set(key, repoRoot);
+      this.matchers.set(key, matcher);
+      this.repoRoots.set(key, normalizedRoot);
+      this.nonGitAgents.delete(key);
     }
+  }
+
+  /** Release per-Session caches when an Agent is disposed. */
+  forgetAgent(agent) {
+    const key = agentKey(agent);
+    if (!key) return;
+    this.matchers.delete(key);
+    this.repoRoots.delete(key);
+    this.nonGitAgents.delete(key);
+  }
+
+  /**
+   * Whether the Milestone system-prompt loop guidance applies to `scope`.
+   * Sessions known to sit outside any Git repository are spared the prompt.
+   */
+  shouldInjectPrompt(scope) {
+    const key = agentKey(scope);
+    if (!key) return true;
+    return !this.nonGitAgents.has(key);
   }
 
   /**
    * Synchronous protection test used by the Cordis guard.
-   *
-   * DSH guards allow a call by returning `undefined`, never `null`: the shared
-   * pipeline destructures every non-undefined result as a denial.
    *
    * @param {unknown} agent
    * @param {unknown} toolName
@@ -210,8 +314,8 @@ export class MilestoneService {
     if (!isDetailTool(String(toolName))) return undefined;
     const key = agentKey(agent);
     if (!key) return undefined;
-    const matcher = this.matchers.get(key);
     const repoRoot = this.repoRoots.get(key);
+    const matcher = (repoRoot && this.repoMatchers.get(repoRoot)) || this.matchers.get(key);
     if (!matcher || !repoRoot) return undefined;
     for (const target of targetsOf(args)) {
       if (isProtected(matcher, repoRoot, target)) {
@@ -235,83 +339,111 @@ export class MilestoneService {
    * @param {{ agent: unknown, signal?: AbortSignal }} options
    */
   async initProject(args, { agent }) {
-    const context = await this.context(agent);
-    const index = context.journal.index();
-    if (index.project) {
-      fail(ErrorCode.ALREADY_INITIALIZED, 'Milestone is already initialized in this repository', {
-        project: index.project.project_name,
-        baseline_id: index.baseline?.baseline_id,
-      });
-    }
-    const { definition, presetDir } = await loadPreset(this.fs, args.preset);
-    const schema = buildSchema({
-      preset: args.preset,
-      projectName: args.projectName ?? definition.title ?? args.preset,
-      definition,
-      overrides: args.overrides ?? {},
-    });
-
-    const skippedTemplates = [];
-    if (args.installTemplates !== false && definition.templates) {
-      for (const [destination, source] of Object.entries(definition.templates)) {
-        const target = resolveInside(context.git.root, destination);
-        // Never clobber an evaluation script the repository already has.
-        const exists = await this.fs.stat(target).then(() => true).catch(() => false);
-        if (exists) {
-          skippedTemplates.push(destination);
-          continue;
-        }
-        const content = await this.fs.readFile(path.join(presetDir, source), 'utf8');
-        await this.fs.mkdir(path.dirname(target), { recursive: true });
-        await writeFileAtomic(this.fs, target, content);
+    const outerContext = await this.context(agent);
+    return this.withRepoLock(outerContext.git.root, async () => {
+      const context = await this.context(agent);
+      const index = context.journal.index();
+      if (index.project) {
+        fail(ErrorCode.ALREADY_INITIALIZED, 'Milestone is already initialized in this repository', {
+          project: index.project.project_name,
+          baseline_id: index.baseline?.baseline_id,
+        });
       }
+      const { definition, presetDir } = await loadPreset(this.fs, args.preset);
+      const schema = buildSchema({
+        preset: args.preset,
+        projectName: args.projectName ?? definition.title ?? args.preset,
+        definition,
+        overrides: args.overrides ?? {},
+      });
+
+      const skippedTemplates = [];
+      if (args.installTemplates !== false && definition.templates) {
+        for (const [destination, source] of Object.entries(definition.templates)) {
+          const target = resolveInside(context.git.root, destination);
+          // Never clobber an evaluation script the repository already has.
+          const exists = await this.fs.stat(target).then(() => true).catch(() => false);
+          if (exists) {
+            skippedTemplates.push(destination);
+            continue;
+          }
+          const content = await this.fs.readFile(path.join(presetDir, source), 'utf8');
+          await this.fs.mkdir(path.dirname(target), { recursive: true });
+          await writeFileAtomic(this.fs, target, content);
+        }
+      }
+
+      await this.fs.mkdir(context.dir, { recursive: true });
+      await writeFileAtomic(this.fs, path.join(context.dir, 'schema.json'), `${JSON.stringify(schema, null, 2)}\n`);
+      await this.excludeStore(context.git.root);
+
+      const env = await this.environmentFingerprint(context.git.root, schema);
+      const baselineId = `bl_${randomUUID().slice(0, 8)}`;
+      const head = await this.headOrNull(context.git);
+
+      await context.journal.append('project.initialized', {
+        project_name: schema.project_name,
+        preset: schema.preset,
+        schema_hash: schemaHash(schema),
+        milestone_dir: this.journalDir,
+      });
+      await context.journal.append('baseline.locked', {
+        baseline_id: baselineId,
+        schema_hash: schemaHash(schema),
+        eval_env_hash: env.hash,
+        commit: head,
+        protected_files: schema.eval_pipeline.protected_files,
+        metric_hashes: metricSignatures(schema),
+        changed_metrics: [],
+        governance: { tier: 'initial', actor: 'system', approval: 'autonomous' },
+        reason: 'initial baseline',
+      });
+      this.cacheMatcher(agent, context.git.root, schema);
+
+      return {
+        project_name: schema.project_name,
+        preset: schema.preset,
+        baseline_id: baselineId,
+        eval_env_hash: env.hash,
+        commit: head,
+        metrics: Object.values(metricCatalog(schema)).map((metric) => ({
+          name: metric.name,
+          label: metric.label,
+          unit: metric.unit,
+          goal: metric.goal,
+          kind: metric.kind,
+          category: metric.category,
+          categoryLabel: metric.categoryLabel,
+          ...(metric.raw_deps ? { raw_deps: metric.raw_deps } : {}),
+        })),
+        protected_files: schema.eval_pipeline.protected_files,
+        skipped_templates: skippedTemplates,
+        template_warning: args.installTemplates === false ? undefined : this.templateWarning(schema),
+      };
+    });
+  }
+
+  /**
+   * Ask the human through the configured Host approval / question seam when an
+   * Agent requests a destructive rule mutation after verified runs exist, or
+   * requests adopting protected-file changes via `relockBaseline`.
+   */
+  async requireGovernanceApproval({ kind, agent, callId, signal, reason, summary, detail, contextDetails }) {
+    if (!this.confirmGovernance) {
+      fail(
+        ErrorCode.APPROVAL_REQUIRED,
+        `Human approval is required to ${kind === 'relock_baseline' ? 'relock the baseline' : 'redefine existing metrics or constraints'}, and no approval channel is available in this session.`,
+        contextDetails,
+      );
     }
-
-    await this.fs.mkdir(context.dir, { recursive: true });
-    await writeFileAtomic(this.fs, path.join(context.dir, 'schema.json'), `${JSON.stringify(schema, null, 2)}\n`);
-    await this.excludeStore(context.git.root);
-
-    const env = await this.environmentFingerprint(context.git.root, schema);
-    const baselineId = `bl_${randomUUID().slice(0, 8)}`;
-    const head = await this.headOrNull(context.git);
-
-    await context.journal.append('project.initialized', {
-      project_name: schema.project_name,
-      preset: schema.preset,
-      schema_hash: schemaHash(schema),
-      milestone_dir: this.journalDir,
-    });
-    await context.journal.append('baseline.locked', {
-      baseline_id: baselineId,
-      schema_hash: schemaHash(schema),
-      eval_env_hash: env.hash,
-      commit: head,
-      protected_files: schema.eval_pipeline.protected_files,
-      metric_hashes: metricSignatures(schema),
-      changed_metrics: [],
-      reason: 'initial baseline',
-    });
-    this.cacheMatcher(agent, context.git.root, schema);
-
-    return {
-      project_name: schema.project_name,
-      preset: schema.preset,
-      baseline_id: baselineId,
-      eval_env_hash: env.hash,
-      commit: head,
-      metrics: Object.values(metricCatalog(schema)).map((metric) => ({
-        name: metric.name,
-        label: metric.label,
-        unit: metric.unit,
-        goal: metric.goal,
-        kind: metric.kind,
-        category: metric.category,
-        categoryLabel: metric.categoryLabel,
-      })),
-      protected_files: schema.eval_pipeline.protected_files,
-      skipped_templates: skippedTemplates,
-      template_warning: args.installTemplates === false ? undefined : this.templateWarning(schema),
-    };
+    const decision = await this.confirmGovernance({ kind, agent, callId, signal, reason, summary, detail });
+    if (!decision?.approved) {
+      fail(
+        ErrorCode.APPROVAL_REQUIRED,
+        decision?.reason || `The human did not approve ${kind}. Existing baseline rules remain in effect.`,
+        contextDetails,
+      );
+    }
   }
 
   /**
@@ -319,9 +451,9 @@ export class MilestoneService {
    * baseline. Existing records and baseline events stay immutable.
    *
    * @param {{ expectedBaselineId: string, reason: string }} args
-   * @param {{ agent: unknown }} options
+   * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal, governanceOverride?: Record<string, any> }} options
    */
-  async relockBaseline(args, { agent }) {
+  async relockBaseline(args, { agent, actor = 'system', callId, signal, governanceOverride } = { agent: undefined }) {
     const expected = typeof args.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
     const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
     if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
@@ -334,94 +466,152 @@ export class MilestoneService {
       });
     }
 
-    const context = await this.context(agent);
-    const index = context.journal.index();
-    if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
-    if (index.baseline.baseline_id !== expected) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before relocking', {
-        expected_baseline_id: expected,
-        active_baseline_id: index.baseline.baseline_id,
+    const outerContext = await this.context(agent);
+    return this.withRepoLock(outerContext.git.root, async () => {
+      const context = await this.context(agent);
+      const index = context.journal.index();
+      if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+      if (index.baseline.baseline_id !== expected) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before relocking', {
+          expected_baseline_id: expected,
+          active_baseline_id: index.baseline.baseline_id,
+        });
+      }
+
+      // Deliberately read only the existing on-disk state. This operation cannot
+      // author extractor rules, constraints, metrics or pipeline commands.
+      const schema = await this.readSchema(context.dir);
+      const env = await this.environmentFingerprint(context.git.root, schema);
+      if (env.hash === index.baseline.eval_env_hash) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
+      }
+
+      const metricHashes = metricSignatures(schema);
+      // A legacy baseline stored no per-metric signatures, so it cannot claim a diff.
+      const changedMetrics = index.baseline.metric_hashes
+        ? diffMetrics(index.baseline.metric_hashes, metricHashes)
+        : [];
+
+      let governance = governanceOverride;
+      if (!governance) {
+        if (actor === 'agent') {
+          const changedSummary = changedMetrics.length
+            ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
+            : 'protected evaluation files or pipeline fingerprint changed on disk';
+          await this.requireGovernanceApproval({
+            kind: 'relock_baseline',
+            agent,
+            callId,
+            signal,
+            reason,
+            summary: {
+              en: `Approve relocking Milestone baseline (${changedSummary})?`,
+              zh: `是否批准重新锁定 Milestone 评测基线（${changedSummary}）？`,
+            },
+            detail: [
+              `### Baseline relock request`,
+              `- **Active baseline**: \`${index.baseline.baseline_id}\``,
+              `- **Change**: ${changedSummary}`,
+              `- **Protected files**: ${schema.eval_pipeline.protected_files.map((f) => `\`${f}\``).join(', ') || 'none'}`,
+              `- **Reason**: ${reason}`,
+            ].join('\n'),
+            contextDetails: { baseline_id: index.baseline.baseline_id, changed_metrics: changedMetrics },
+          });
+          governance = { tier: 'review_required', actor: 'agent', approval: 'user-approved' };
+        } else {
+          governance = { tier: 'review_required', actor, approval: actor === 'human' ? 'user-approved' : 'autonomous' };
+        }
+      }
+
+      const baselineId = `bl_${randomUUID().slice(0, 8)}`;
+      const head = await this.headOrNull(context.git);
+      await context.journal.append('baseline.locked', {
+        baseline_id: baselineId,
+        previous_baseline_id: index.baseline.baseline_id,
+        schema_hash: schemaHash(schema),
+        eval_env_hash: env.hash,
+        commit: head,
+        protected_files: schema.eval_pipeline.protected_files,
+        metric_hashes: metricHashes,
+        changed_metrics: changedMetrics,
+        governance,
+        reason,
       });
-    }
+      this.cacheMatcher(agent, context.git.root, schema);
 
-    // Deliberately read only the existing on-disk state. This operation cannot
-    // author extractor rules, constraints, metrics or pipeline commands.
-    const schema = await this.readSchema(context.dir);
-    const env = await this.environmentFingerprint(context.git.root, schema);
-    if (env.hash === index.baseline.eval_env_hash) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
-    }
+      let published = false;
+      let publishWarning;
+      if (head) {
+        published = await this.publishJournal(context, head).then(() => true).catch((error) => {
+          publishWarning = `The baseline was locked locally, but Git notes publication failed: ${error.message}`;
+          this.logger.warn(publishWarning);
+          return false;
+        });
+      }
 
-    const baselineId = `bl_${randomUUID().slice(0, 8)}`;
-    const head = await this.headOrNull(context.git);
-    const metricHashes = metricSignatures(schema);
-    // A legacy baseline stored no per-metric signatures, so it cannot claim a diff.
-    const changedMetrics = index.baseline.metric_hashes
-      ? diffMetrics(index.baseline.metric_hashes, metricHashes)
-      : [];
-    await context.journal.append('baseline.locked', {
-      baseline_id: baselineId,
-      previous_baseline_id: index.baseline.baseline_id,
-      schema_hash: schemaHash(schema),
-      eval_env_hash: env.hash,
-      commit: head,
-      protected_files: schema.eval_pipeline.protected_files,
-      metric_hashes: metricHashes,
-      changed_metrics: changedMetrics,
-      reason,
+      const matcher = buildMatcher(schema.eval_pipeline.protected_files);
+      const dirty = await context.git.status();
+      const uncommitted = dirty.map((entry) => entry.path)
+        .filter((file) => isProtected(matcher, context.git.root, file) && !file.startsWith(`${this.journalDir}/`));
+      return {
+        previous_baseline_id: index.baseline.baseline_id,
+        baseline_id: baselineId,
+        previous_eval_env_hash: index.baseline.eval_env_hash,
+        eval_env_hash: env.hash,
+        schema_hash: schemaHash(schema),
+        commit: head,
+        protected_files: schema.eval_pipeline.protected_files,
+        changed_metrics: changedMetrics,
+        metric_hashes: metricHashes,
+        governance,
+        governance_tier: governance.tier,
+        approval: governance.approval,
+        uncommitted_protected_files: uncommitted,
+        published,
+        publish_warning: publishWarning,
+        note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
+      };
     });
-    this.cacheMatcher(agent, context.git.root, schema);
-
-    let published = false;
-    let publishWarning;
-    if (head) {
-      published = await this.publishJournal(context, head).then(() => true).catch((error) => {
-        publishWarning = `The baseline was locked locally, but Git notes publication failed: ${error.message}`;
-        this.logger.warn(publishWarning);
-        return false;
-      });
-    }
-
-    const matcher = buildMatcher(schema.eval_pipeline.protected_files);
-    const dirty = await context.git.status();
-    const uncommitted = dirty.map((entry) => entry.path)
-      .filter((file) => isProtected(matcher, context.git.root, file) && !file.startsWith(`${this.journalDir}/`));
-    return {
-      previous_baseline_id: index.baseline.baseline_id,
-      baseline_id: baselineId,
-      previous_eval_env_hash: index.baseline.eval_env_hash,
-      eval_env_hash: env.hash,
-      schema_hash: schemaHash(schema),
-      commit: head,
-      protected_files: schema.eval_pipeline.protected_files,
-      changed_metrics: changedMetrics,
-      metric_hashes: metricHashes,
-      uncommitted_protected_files: uncommitted,
-      published,
-      publish_warning: publishWarning,
-      note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
-    };
   }
 
   /**
-   * Apply reviewed metric additions or replacements, then lock them as a new
-   * baseline. The change is staged: earlier records keep the definition they
-   * were measured under, so the chart can separate the two segments.
+   * Apply metric or constraint additions/replacements, gated by lifecycle tier:
+   * - `bootstrap` (0 eligible VERIFIED runs): autonomous calibration allowed.
+   * - `additive` (only new metrics, categories, or stricter constraints): autonomous extension allowed.
+   * - `review_required` (modifying/removing existing metrics or constraints after VERIFIED runs exist):
+   *   requires explicit human approval when called by an Agent.
    *
    * @param {{ expectedBaselineId: string, reason: string, overrides: Record<string, any> }} args
-   * @param {{ agent: unknown }} options
+   * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal }} options
    */
-  async stageMetrics(args, { agent }) {
+  async stageMetrics(args, { agent, actor = 'system', callId, signal } = { agent: undefined }) {
     const expected = typeof args.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
     const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
     const overrides = args.overrides && typeof args.overrides === 'object' ? args.overrides : {};
-    const supported = ['raw_metrics', 'derived_metrics', 'categories'];
+    const hasObject = (kind) => Boolean(overrides[kind] && typeof overrides[kind] === 'object' && !Array.isArray(overrides[kind]));
+    const hasArray = (kind) => Array.isArray(overrides[kind]) && overrides[kind].length > 0;
+    const hasConstraints = Array.isArray(overrides.constraints);
     if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
     if (reason.length < 8 || reason.length > 2000) {
       fail(ErrorCode.INVALID_ARGUMENT, 'reason must explain the metric change in 8-2000 characters');
     }
-    if (!supported.some((kind) => overrides[kind] && typeof overrides[kind] === 'object')) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'overrides must add or replace at least one raw_metric, derived_metric or category');
+    if (
+      !hasObject('raw_metrics') &&
+      !hasObject('derived_metrics') &&
+      !hasObject('categories') &&
+      !hasConstraints &&
+      !hasArray('add_constraints') &&
+      !hasArray('remove_metrics')
+    ) {
+      fail(
+        ErrorCode.INVALID_ARGUMENT,
+        'overrides must specify at least one of raw_metrics, derived_metrics, categories, constraints, add_constraints or remove_metrics',
+      );
+    }
+    if (this.activeRuns.size > 0) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before staging metric changes', {
+        run_ids: [...this.activeRuns.keys()],
+      });
     }
 
     const context = await this.context(agent);
@@ -435,22 +625,133 @@ export class MilestoneService {
     }
 
     const schema = await this.readSchema(context.dir);
-    const next = validateSchema({
-      ...schema,
-      raw_metrics: { ...schema.raw_metrics, ...(overrides.raw_metrics ?? {}) },
-      derived_metrics: { ...schema.derived_metrics, ...(overrides.derived_metrics ?? {}) },
-      ...(overrides.categories ? { categories: { ...(schema.categories ?? {}), ...overrides.categories } } : {}),
-    });
-    const changed = diffMetrics(metricSignatures(schema), metricSignatures(next));
-    if (changed.length === 0) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'The requested metrics are identical to the current definitions');
+    const nextRaw = { ...schema.raw_metrics };
+    const nextDerived = { ...schema.derived_metrics };
+    if (hasObject('raw_metrics')) {
+      for (const [name, patch] of Object.entries(overrides.raw_metrics)) {
+        const prev = schema.raw_metrics?.[name];
+        if (prev && patch && typeof patch === 'object' && !Array.isArray(patch)) {
+          let extractor = prev.extractor;
+          if (patch.extractor && typeof patch.extractor === 'object') {
+            extractor = patch.extractor.type && patch.extractor.type !== prev.extractor?.type
+              ? {
+                ...(prev.extractor?.source_file ? { source_file: prev.extractor.source_file } : {}),
+                ...(prev.extractor?.dtype ? { dtype: prev.extractor.dtype } : {}),
+                ...patch.extractor,
+              }
+              : { ...prev.extractor, ...patch.extractor };
+          }
+          nextRaw[name] = { ...prev, ...patch, extractor };
+        } else {
+          nextRaw[name] = patch;
+        }
+        delete nextDerived[name];
+      }
+    }
+    if (hasObject('derived_metrics')) {
+      for (const [name, patch] of Object.entries(overrides.derived_metrics)) {
+        const prev = schema.derived_metrics?.[name];
+        nextDerived[name] = prev && patch && typeof patch === 'object' && !Array.isArray(patch)
+          ? { ...prev, ...patch }
+          : patch;
+        delete nextRaw[name];
+      }
+    }
+    if (hasArray('remove_metrics')) {
+      for (const name of overrides.remove_metrics) {
+        delete nextRaw[String(name)];
+        delete nextDerived[String(name)];
+      }
+    }
+    let nextConstraints = schema.constraints;
+    if (hasConstraints) {
+      nextConstraints = overrides.constraints.map(normalizeConstraintEntry);
+    } else if (hasArray('add_constraints')) {
+      const normalized = overrides.add_constraints.map(normalizeConstraintEntry);
+      const addedIds = new Set(normalized.map((entry) => entry?.id));
+      nextConstraints = [
+        ...schema.constraints.filter((entry) => !addedIds.has(entry.id)),
+        ...normalized,
+      ];
     }
 
+    const next = validateSchema({
+      ...schema,
+      raw_metrics: nextRaw,
+      derived_metrics: nextDerived,
+      constraints: nextConstraints,
+      ...(hasObject('categories') ? { categories: { ...(schema.categories ?? {}), ...overrides.categories } } : {}),
+    });
+
+    const changedMetrics = diffMetrics(metricSignatures(schema), metricSignatures(next));
+    const changedConstraints = diffConstraints(schema.constraints, next.constraints);
+    if (changedMetrics.length === 0 && changedConstraints.length === 0 && schemaHash(schema) === schemaHash(next)) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The requested metrics and constraints are identical to the current definitions');
+    }
+
+    const currentEnv = await this.environmentFingerprint(context.git.root, schema);
+    const protectedChanged = currentEnv.hash !== index.baseline.eval_env_hash;
+    const classification = classifyStageGovernance({
+      index,
+      changedMetrics,
+      changedConstraints,
+      protectedChanged,
+    });
+    let approval = 'autonomous';
+    if (actor === 'agent' && classification.requiresApproval) {
+      const summaryItems = [
+        ...(protectedChanged ? ['protected evaluation files'] : []),
+        ...changedMetrics.filter((m) => m.change !== 'added').map((m) => `metric ${m.name} (${m.change})`),
+        ...changedConstraints.filter((c) => c.change !== 'added').map((c) => `constraint ${c.id} (${c.change})`),
+      ].join(', ');
+      await this.requireGovernanceApproval({
+        kind: 'stage_metrics',
+        agent,
+        callId,
+        signal,
+        reason,
+        summary: {
+          en: `Approve modifying active Milestone rules (${summaryItems})?`,
+          zh: `是否批准修改生效中的 Milestone 指标或约束规则（${summaryItems}）？`,
+        },
+        detail: [
+          `### Metric / constraint modification request`,
+          `- **Verified runs on record**: ${classification.verifiedEligibleCount}`,
+          `- **Metric changes**: ${changedMetrics.map((m) => `\`${m.name}\` (${m.change})`).join(', ') || 'none'}`,
+          `- **Constraint changes**: ${changedConstraints.map((c) => `\`${c.id}\` (${c.change})`).join(', ') || 'none'}`,
+          `- **Reason**: ${reason}`,
+        ].join('\n'),
+        contextDetails: {
+          tier: classification.tier,
+          verified_runs: classification.verifiedEligibleCount,
+          changed_metrics: changedMetrics,
+          changed_constraints: changedConstraints,
+        },
+      });
+      approval = 'user-approved';
+    } else if (actor === 'human') {
+      approval = 'user-approved';
+    }
+
+    const governance = {
+      tier: classification.tier,
+      actor,
+      approval,
+      verified_runs_before: classification.verifiedEligibleCount,
+    };
+
     await writeFileAtomic(this.fs, path.join(context.dir, 'schema.json'), `${JSON.stringify(next, null, 2)}\n`);
-    const locked = await this.relockBaseline({ expectedBaselineId: expected, reason }, { agent });
+    const locked = await this.relockBaseline(
+      { expectedBaselineId: expected, reason },
+      { agent, actor, callId, signal, governanceOverride: governance },
+    );
     return {
       ...locked,
-      changed_metrics: locked.changed_metrics.length > 0 ? locked.changed_metrics : changed,
+      changed_metrics: locked.changed_metrics.length > 0 ? locked.changed_metrics : changedMetrics,
+      changed_constraints: changedConstraints,
+      governance,
+      governance_tier: governance.tier,
+      approval: governance.approval,
       staged: true,
       note: 'Earlier records keep the definition they were measured under; only later evaluations use the new definition.',
     };
@@ -463,10 +764,11 @@ export class MilestoneService {
   }
 
   /**
-   * Hosted evaluation: pin a commit, run the pipeline in an isolated snapshot,
-   * extract deterministically, then append one immutable record.
+   * Hosted evaluation: pin a commit synchronously under the repository lock so
+   * later workspace edits cannot race the snapshot, then run the isolated
+   * pipeline synchronously or in the background.
    *
-   * @param {{ hypothesis: string, commitMessage?: string, commitPaths?: string[], asyncWorktree?: boolean, timeoutSec?: number }} args
+   * @param {{ hypothesis: string, commitMessage?: string, commitPaths?: string[], background?: boolean, asyncWorktree?: boolean, timeoutSec?: number }} args
    * @param {{ agent: { id: string }, signal?: AbortSignal }} options
    */
   async runEval(args, { agent, signal }) {
@@ -478,37 +780,75 @@ export class MilestoneService {
     if (hypothesis.length > 2000) {
       fail(ErrorCode.INVALID_ARGUMENT, 'hypothesis must be shorter than 2000 characters');
     }
-    const context = await this.context(agent);
-    const index = context.journal.index();
-    if (!index.project) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
-    const schema = await this.readSchema(context.dir);
-    this.cacheMatcher(agent, context.git.root, schema);
-
+    const outerContext = await this.context(agent);
     const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
-    // `background` is the default at the tool boundary: the caller must not be
-    // blocked by a long pipeline. `asyncWorktree` is the legacy alias.
     const shouldWait = args.background !== true && args.asyncWorktree !== true;
-    // A background run must not inherit the tool call's abort signal: that
-    // signal is tied to the call, not to the work the run keeps doing.
     const runSignal = shouldWait ? signal : undefined;
+    const startedAt = new Date().toISOString();
     const startedMs = Date.now();
-    const promise = this.executeRun({
+
+    // Phase A (fast, serialized per repository): pin the commit, sample the
+    // baseline fingerprint and append `run.started` BEFORE returning to the caller.
+    const prepared = await this.withRepoLock(outerContext.git.root, async () => {
+      const context = await this.context(agent);
+      const index = context.journal.index();
+      if (!index.project) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+      const schema = await this.readSchema(context.dir);
+      this.cacheMatcher(agent, context.git.root, schema);
+
+      const { git } = context;
+      let commit = await this.requireHead(git);
+      const dirty = await git.status();
+      if (args.commitPaths && args.commitPaths.length > 0) {
+        if (!args.commitMessage) {
+          fail(ErrorCode.INVALID_ARGUMENT, 'commitMessage is required when commitPaths are provided');
+        }
+        const allowed = new Set(dirty.map((entry) => entry.path));
+        for (const candidate of args.commitPaths) {
+          resolveInside(git.root, candidate);
+          if (!allowed.has(candidate)) {
+            fail(ErrorCode.INVALID_ARGUMENT, `commitPaths entry '${candidate}' has no pending change`, {
+              pending: [...allowed].slice(0, 20),
+            });
+          }
+        }
+        commit = await git.commit(args.commitPaths, args.commitMessage);
+      }
+      if (schema.eval_pipeline.use_worktree) {
+        await this.requireTrackedPipeline(git, schema);
+      }
+      const remaining = (await git.status()).filter((entry) => !entry.path.startsWith(`${this.journalDir}/`));
+      const branch = await git.currentBranch();
+      const preEnv = await this.environmentFingerprint(git.root, schema);
+      const runDir = path.join(context.dir, 'runs', runId);
+      await this.fs.mkdir(path.join(runDir, 'artifacts'), { recursive: true });
+
+      await context.journal.append('run.started', {
+        run_id: runId,
+        commit: commit.id,
+        hypothesis,
+        session_id: sessionId,
+        use_worktree: schema.eval_pipeline.use_worktree,
+        started_at: startedAt,
+      });
+
+      return { context, index, schema, commit, branch, remaining, preEnv, runDir };
+    });
+
+    const promise = this.executePreparedRun({
       runId,
-      context,
-      index,
-      schema,
+      ...prepared,
       hypothesis,
       args,
-      agent,
       sessionId,
+      startedAt,
+      startedMs,
       signal: runSignal,
     }).catch(async (error) => {
       this.activeRuns.delete(runId);
-      // A background failure must be readable: otherwise the run would stay
-      // 'running' in the journal forever and a poller would wait on nothing.
-      const recorded = context.journal.index().runs.get(runId);
+      const recorded = prepared.context.journal.index().runs.get(runId);
       if (!recorded || recorded.status !== 'failed') {
-        await context.journal.append('run.finished', {
+        await prepared.context.journal.append('run.finished', {
           run_id: runId,
           status: 'failed',
           reason: 'RUN_FAILED',
@@ -521,77 +861,53 @@ export class MilestoneService {
       this.activeRuns.delete(runId);
     });
 
-    this.activeRuns.set(runId, { promise, startedAt: new Date().toISOString() });
+    this.activeRuns.set(runId, { promise, startedAt });
 
     if (shouldWait) {
       const record = await promise;
-      return { run_id: runId, status: 'succeeded', record: summarizeRecord(record), summary: recordSummary(record) };
+      return {
+        run_id: runId,
+        status: 'succeeded',
+        record: summarizeRecord(record, [], undefined, prepared.schema),
+        summary: recordSummary(record),
+      };
     }
-    // Fire and forget: the caller polls with milestone_query_and_branch get_run.
     promise.catch((error) => {
       this.logger.warn(`milestone run ${runId} failed: ${error?.message ?? error}`);
     });
     return {
       run_id: runId,
+      commit: shortHash(prepared.commit.id),
       status: 'running',
       background: true,
       poll: `Call milestone_query_and_branch with action="get_run" and run_id="${runId}" to read the outcome.`,
-      note: 'The evaluation continues without blocking this turn; read the record once the run succeeds.',
+      note: 'The commit is pinned and the evaluation continues without blocking this turn; read the record once the run succeeds.',
     };
   }
 
   /**
-   * @param {{
-   *   runId: string,
-   *   context: Awaited<ReturnType<MilestoneService['context']>>,
-   *   index: ReturnType<Journal['index']>,
-   *   schema: Record<string, any>,
-   *   hypothesis: string,
-   *   args: Record<string, any>,
-   *   agent: unknown,
-   *   sessionId?: string,
-   *   signal?: AbortSignal,
-   * }} input
+   * Phase B: execute the pipeline inside an isolated clone/worktree and commit
+   * the resulting immutable record.
    */
-  async executeRun(input) {
-    const { runId, context, index, schema, hypothesis, args } = input;
-    const { git } = context;
-    const startedAt = new Date().toISOString();
-    const startedMs = Date.now();
-
-    // 1. Pin the commit. Only explicitly named paths may be committed.
-    let commit = await this.requireHead(git);
-    const dirty = await git.status();
-    if (args.commitPaths && args.commitPaths.length > 0) {
-      if (!args.commitMessage) {
-        fail(ErrorCode.INVALID_ARGUMENT, 'commitMessage is required when commitPaths are provided');
-      }
-      const allowed = new Set(dirty.map((entry) => entry.path));
-      for (const candidate of args.commitPaths) {
-        resolveInside(git.root, candidate);
-        if (!allowed.has(candidate)) {
-          fail(ErrorCode.INVALID_ARGUMENT, `commitPaths entry '${candidate}' has no pending change`, {
-            pending: [...allowed].slice(0, 20),
-          });
-        }
-      }
-      commit = await git.commit(args.commitPaths, args.commitMessage);
-    }
-    const remaining = (await git.status()).filter((entry) => !entry.path.startsWith(`${this.journalDir}/`));
-
-    const preEnv = await this.environmentFingerprint(git.root, schema);
-    const runDir = path.join(context.dir, 'runs', runId);
-    await this.fs.mkdir(path.join(runDir, 'artifacts'), { recursive: true });
-
-    await context.journal.append('run.started', {
-      run_id: runId,
-      commit: commit.id,
+  async executePreparedRun(input) {
+    const {
+      runId,
+      context,
+      index,
+      schema,
+      commit,
+      branch,
+      remaining,
+      preEnv,
+      runDir,
       hypothesis,
-      session_id: input.sessionId,
-      use_worktree: schema.eval_pipeline.use_worktree,
-      started_at: startedAt,
-    });
-
+      args,
+      sessionId,
+      startedAt,
+      startedMs,
+      signal,
+    } = input;
+    const { git } = context;
     const useWorktree = schema.eval_pipeline.use_worktree;
     const useSandboxClone = useWorktree && this.sandboxAvailable;
     const workspace = useWorktree ? path.join(os.tmpdir(), `milestone-${runId}`) : git.root;
@@ -599,7 +915,6 @@ export class MilestoneService {
     let cloneCreated = false;
     try {
       if (useWorktree) {
-        await this.requireTrackedPipeline(git, schema);
         if (useSandboxClone) {
           await git.addClone(workspace, commit.id);
           cloneCreated = true;
@@ -610,7 +925,7 @@ export class MilestoneService {
       }
 
       await this.cleanBuildOutputs(workspace, schema);
-      const execution = await this.runPipeline(workspace, schema, args.timeoutSec, input.signal);
+      const execution = await this.runPipeline(workspace, schema, args.timeoutSec, signal);
 
       await writeFileAtomic(this.fs, path.join(runDir, 'stdout.log'), truncate(execution.stdout, this.maxOutput()));
       await writeFileAtomic(this.fs, path.join(runDir, 'stderr.log'), truncate(execution.stderr, this.maxOutput()));
@@ -656,7 +971,7 @@ export class MilestoneService {
       }
       const trustLevel = reasons.length === 0 ? 'VERIFIED' : 'TAINTED';
 
-      const telemetry = await this.telemetry?.({ sessionId: input.sessionId }).catch(() => null);
+      const telemetry = await this.telemetry?.({ sessionId }).catch(() => null);
       const record = Journal.finalizeRecord({
         record_id: `rec_${randomUUID().slice(0, 12)}`,
         schema_version: schema.schema_version,
@@ -666,13 +981,13 @@ export class MilestoneService {
           id: commit.id,
           short: shortHash(commit.id),
           parents: commit.parents,
-          branch: await git.currentBranch(),
+          branch,
           committed_at: commit.committedAt,
           message: commit.subject || null,
         },
         run: {
           run_id: runId,
-          trigger: { kind: 'agent', session_id: input.sessionId ?? null },
+          trigger: { kind: 'agent', session_id: sessionId ?? null },
           started_at: startedAt,
           finished_at: new Date().toISOString(),
           executor: 'hosted',
@@ -710,7 +1025,7 @@ export class MilestoneService {
         trust_level: trustLevel,
         duration_sec: (Date.now() - startedMs) / 1000,
       });
-      await this.publishJournal(context, record.commit.id).catch((error) => {
+      await this.withRepoLock(git.root, () => this.publishJournal(context, record.commit.id)).catch((error) => {
         this.logger.warn(`journal publish failed: ${error.message}`);
         return null;
       });
@@ -785,7 +1100,7 @@ export class MilestoneService {
   }
 
   /**
-   * @param {{ objectives?: { metric: string, goal?: string }[], includeTainted?: boolean, ignoreConstraints?: boolean }} args
+   * @param {{ objectives?: { metric: string, goal?: string }[], includeTainted?: boolean, ignoreConstraints?: boolean, includeOutdated?: boolean }} args
    */
   async queryPareto(args, { agent }) {
     const { schema, index } = await this.projectState(agent);
@@ -793,7 +1108,11 @@ export class MilestoneService {
     const catalog = metricCatalog(schema);
     const objectives = normalizeObjectives(args.objectives, catalog);
     const records = [...index.records.values()].map(record => summarizeRecord(record, [], undefined, schema));
-    const result = rankRecords(records, objectives, args);
+    const result = rankRecords(records, objectives, {
+      ...args,
+      epochs: index.baselines,
+      activeBaselineId: index.baseline?.baseline_id ?? null,
+    });
     const byId = new Map(records.map(record => [record.record_id, record]));
     return {
       project: schema.project_name,
@@ -801,7 +1120,7 @@ export class MilestoneService {
       baseline_id: index.baseline?.baseline_id ?? null,
       ...result,
       frontier: result.frontier.map(id => byId.get(id)),
-      note: 'Hard-constraint failures and tainted records stay out of the frontier by default.',
+      note: 'Hard-constraint failures, tainted records and outdated metric definitions stay out of the frontier by default.',
     };
   }
 
@@ -839,7 +1158,10 @@ export class MilestoneService {
     const records = withTelemetryTotals(backfilled).slice(-60);
     const sessions = this.describeSessions(records);
     const objectives = normalizeObjectives(undefined, metricCatalog(schema));
-    const pareto = rankRecords(history, objectives);
+    const pareto = rankRecords(history, objectives, {
+      epochs: index.baselines,
+      activeBaselineId: index.baseline?.baseline_id ?? null,
+    });
     return {
       ok: true,
       initialized: true,
@@ -946,7 +1268,7 @@ export class MilestoneService {
 
   /** @param {{ runId: string }} args */
   async getRun(args, { agent }) {
-    const { index } = await this.projectState(agent);
+    const { index, schema } = await this.projectState(agent);
     const run = index.runs.get(args.runId);
     if (!run) {
       // The run is registered in memory before its first journal event, so an
@@ -961,7 +1283,7 @@ export class MilestoneService {
     return {
       ...run,
       active,
-      ...(stored ? { record: summarizeRecord(stored, index.annotations.get(stored.record_id) ?? []) } : {}),
+      ...(stored ? { record: summarizeRecord(stored, index.annotations.get(stored.record_id) ?? [], undefined, schema) } : {}),
     };
   }
 
@@ -1143,7 +1465,7 @@ export class MilestoneService {
         await this.fs.mkdir(path.dirname(destination), { recursive: true });
         await this.fs.copyFile(source, destination);
         const buffer = await this.fs.readFile(destination);
-        const hash = sha256(buffer.toString('utf8'));
+        const hash = sha256Bytes(buffer);
         copied.set(extractor.source_file, hash);
         artifactHashes[extractor.source_file] = hash;
         artifacts.push({ path: extractor.source_file, sha256: hash, bytes: buffer.byteLength });
@@ -1215,7 +1537,7 @@ export class MilestoneService {
 
   async hashFile(file) {
     const buffer = await this.fs.readFile(file);
-    return sha256(buffer.toString('utf8'));
+    return sha256Bytes(buffer);
   }
 
   /** Very small `dir/**` expansion; deeper globs are refused. */
@@ -1279,9 +1601,9 @@ function tail(text, max) {
 }
 
 /**
- * Re-evaluate every derived metric from stored raw values. A derived metric is
- * paper arithmetic over measurements, so a formula change applies to history
- * without re-running the pipeline.
+ * Re-evaluate every derived metric from stored raw values in dependency
+ * topological order. A derived metric is paper arithmetic over measurements, so
+ * a formula change applies to history without re-running the pipeline.
  *
  * @param {Record<string, any>} schema
  * @param {Record<string, any>} rawValues
@@ -1290,13 +1612,16 @@ function tail(text, max) {
 export function derivedValues(schema, rawValues) {
   /** @type {Record<string, number | null>} */
   const values = {};
+  const derived = schema?.derived_metrics ?? {};
+  if (Object.keys(derived).length === 0) return values;
+  const plan = schema?.__plan ?? compileAll(derived, []);
   const lookup = (name) => {
     if (Object.hasOwn(rawValues, name)) return rawValues[name];
     if (Object.hasOwn(values, name)) return values[name];
     return undefined;
   };
-  for (const [name, metric] of Object.entries(schema?.derived_metrics ?? {})) {
-    const compiled = metric.__compiled ?? (metric.__compiled = compileExpression(metric.expr));
+  for (const name of plan.order) {
+    const compiled = plan.compiled.get(name) ?? compileExpression(derived[name].expr);
     const value = evaluateExpression(compiled, lookup);
     values[name] = typeof value === 'number' ? value : null;
   }
@@ -1305,7 +1630,8 @@ export function derivedValues(schema, rawValues) {
 
 /**
  * Projection values for one record: stored raw measurements, derived metrics
- * recomputed under the current schema, and the names that changed.
+ * recomputed under the current schema (including domain-error `null` overrides),
+ * and the names that changed.
  *
  * @param {Record<string, any>} record
  * @param {Record<string, any> | null} [schema]
@@ -1317,11 +1643,59 @@ export function valuesFor(record, schema) {
   if (!schema) return { values: merged, recomputed: [] };
   const recomputed = [];
   for (const [name, value] of Object.entries(derivedValues(schema, raw))) {
-    if (value === null || value === undefined) continue;
-    merged[name] = value;
-    if (stored[name] !== value) recomputed.push(name);
+    const normalized = value === undefined ? null : value;
+    merged[name] = normalized;
+    const prior = stored[name] ?? null;
+    if (prior !== normalized) recomputed.push(name);
   }
   return { values: merged, recomputed };
+}
+
+/**
+ * Re-evaluate any constraint that depends on a recomputed derived metric so a
+ * formula fix updates constraint verdicts coherently across history.
+ *
+ * @param {Record<string, any>} finalized
+ * @param {Record<string, any> | null | undefined} schema
+ * @param {Record<string, number | null>} allValuesMap
+ * @param {readonly string[]} recomputed
+ */
+function constraintsFor(finalized, schema, allValuesMap, recomputed) {
+  const baseResults = Array.isArray(finalized.constraint_results) ? finalized.constraint_results : [];
+  if (!schema || recomputed.length === 0 || !Array.isArray(schema.constraints) || schema.constraints.length === 0) {
+    return {
+      passed: finalized.constraints_passed,
+      failed: baseResults.filter((entry) => entry.passed !== true).map((entry) => entry.id),
+    };
+  }
+  const recomputedSet = new Set(recomputed);
+  const byId = new Map(baseResults.map((entry) => [entry.id, entry]));
+  let touched = false;
+  for (const constraint of schema.constraints) {
+    const compiled = constraint.__compiled ?? (constraint.__compiled = compileExpression(constraint.expr));
+    if (!compiled.deps.some((dep) => recomputedSet.has(dep))) continue;
+    touched = true;
+    const value = evaluateExpression(compiled, (name) => allValuesMap[name]);
+    const passed = value === null ? null : Boolean(value);
+    byId.set(constraint.id, {
+      id: constraint.id,
+      expr: constraint.expr,
+      severity: constraint.severity,
+      description: constraint.description,
+      passed,
+    });
+  }
+  if (!touched) {
+    return {
+      passed: finalized.constraints_passed,
+      failed: baseResults.filter((entry) => entry.passed !== true).map((entry) => entry.id),
+    };
+  }
+  const results = [...byId.values()];
+  return {
+    passed: results.every((entry) => entry.severity !== 'hard' || entry.passed === true),
+    failed: results.filter((entry) => entry.passed !== true).map((entry) => entry.id),
+  };
 }
 
 function allValues(record) {
@@ -1334,8 +1708,7 @@ function allValues(record) {
  */
 function normalizeObjectives(objectives, catalog) {
   const fallback = Object.values(catalog)
-    .filter((metric) => metric.goal !== 'none')
-    .slice(0, 2);
+    .filter((metric) => metric.goal !== 'none');
   const chosen = objectives && objectives.length > 0
     ? objectives
     : fallback.map((metric) => ({ metric: metric.name }));
@@ -1351,8 +1724,75 @@ function normalizeObjectives(objectives, catalog) {
     if (goal !== 'minimize' && goal !== 'maximize') {
       fail(ErrorCode.INVALID_ARGUMENT, `Objective '${metric.name}' needs a minimize or maximize goal`);
     }
-    return { metric: metric.name, goal, label: metric.label, unit: metric.unit };
+    return {
+      metric: metric.name,
+      goal,
+      label: metric.label,
+      unit: metric.unit,
+      kind: metric.kind,
+      ...(metric.raw_deps ? { raw_deps: metric.raw_deps } : {}),
+    };
   });
+}
+
+/**
+ * Classify a metric/constraint staging request into its governance tier.
+ *
+ * @param {{
+ *   index: ReturnType<Journal['index']>,
+ *   changedMetrics: { name: string, change: 'added' | 'modified' | 'removed' }[],
+ *   changedConstraints: { id: string, change: 'added' | 'modified' | 'removed' }[],
+ * }} input
+ */
+export function classifyStageGovernance({ index, changedMetrics, changedConstraints, protectedChanged = false }) {
+  let verifiedEligibleCount = 0;
+  for (const record of index.records.values()) {
+    if (record.provenance?.trust_level === 'VERIFIED' && record.constraints_passed === true) {
+      verifiedEligibleCount += 1;
+    }
+  }
+  if (protectedChanged) {
+    return { tier: 'review_required', requiresApproval: true, verifiedEligibleCount };
+  }
+  if (verifiedEligibleCount === 0) {
+    return { tier: 'bootstrap', requiresApproval: false, verifiedEligibleCount };
+  }
+  const destructiveMetric = changedMetrics.some((entry) => entry.change !== 'added');
+  const destructiveConstraint = changedConstraints.some((entry) => entry.change !== 'added');
+  if (!destructiveMetric && !destructiveConstraint) {
+    return { tier: 'additive', requiresApproval: false, verifiedEligibleCount };
+  }
+  return { tier: 'review_required', requiresApproval: true, verifiedEligibleCount };
+}
+
+/**
+ * Compare two constraint lists by `id` (ignoring free-text description).
+ *
+ * @param {readonly Record<string, any>[] | undefined} before
+ * @param {readonly Record<string, any>[] | undefined} after
+ */
+function normalizeConstraintEntry(entry) {
+  if (typeof entry === 'string') {
+    const expr = entry.trim();
+    return { id: `c_${sha256(expr).slice(7, 15)}`, expr, severity: 'hard', description: '' };
+  }
+  return entry;
+}
+
+export function diffConstraints(before = [], after = []) {
+  const sig = (c) => sha256(canonicalJson({ id: c.id, expr: c.expr, severity: c.severity ?? 'hard' }));
+  const beforeMap = new Map(before.map((c) => [c.id, sig(c)]));
+  const afterMap = new Map(after.map((c) => [c.id, sig(c)]));
+  const changes = [];
+  for (const [id, hash] of afterMap) {
+    const prev = beforeMap.get(id);
+    if (!prev) changes.push({ id, change: 'added' });
+    else if (prev !== hash) changes.push({ id, change: 'modified' });
+  }
+  for (const id of beforeMap.keys()) {
+    if (!afterMap.has(id)) changes.push({ id, change: 'removed' });
+  }
+  return changes.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /**
@@ -1403,6 +1843,7 @@ export function summarizeRecord(record, notes = [], metrics, schema) {
   if (!record) return null;
   const finalized = Journal.finalizeRecord(record, notes);
   const { values: all, recomputed } = valuesFor(finalized, schema);
+  const constraintSummary = constraintsFor(finalized, schema, all, recomputed);
   const selected = metrics && metrics.length > 0
     ? Object.fromEntries(Object.entries(all).filter(([name]) => metrics.includes(name)))
     : all;
@@ -1423,8 +1864,8 @@ export function summarizeRecord(record, notes = [], metrics, schema) {
     warnings: finalized.provenance.warnings ?? [],
     isolation: finalized.run.isolation,
     sandbox_enforcement: finalized.run.sandbox_enforcement,
-    constraints_passed: finalized.constraints_passed,
-    failed_constraints: (finalized.constraint_results ?? []).filter((entry) => entry.passed !== true).map((entry) => entry.id),
+    constraints_passed: constraintSummary.passed,
+    failed_constraints: constraintSummary.failed,
     values: selected,
     telemetry: finalized.telemetry ?? null,
     hypothesis: finalized.agent_notes.hypothesis,

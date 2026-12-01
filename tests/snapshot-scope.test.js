@@ -9,11 +9,14 @@ import { makeRepo } from './helpers.js';
 
 const alice = { id: 'alice +& #1' }, bob = { id: 'bob-private' }, empty = { id: 'empty' };
 function connect(service) {
-  let route;
+  const routes = new Map();
   const agents = new Map([alice, bob, empty].map(agent => [agent.id, agent]));
-  const ctx = { get: key => key === 'agents' ? agents : { fetch: { register: r => { route = r; } } } };
+  const ctx = { get: key => key === 'agents' ? agents : { fetch: { register: r => { routes.set(r.path, r); } } } };
   registerPanelRoute({ ctx, service });
-  return (url, init) => route.fetch(new Request(new URL(url, 'https://test.example/'), init));
+  return (url, init) => {
+    const request = new Request(new URL(url, 'https://test.example/'), init);
+    return routes.get(new URL(request.url).pathname).fetch(request);
+  };
 }
 
 test('tool writes and panel transport read the same session through the Connection route', async () => {

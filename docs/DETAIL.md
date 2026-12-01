@@ -14,25 +14,41 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
   Git, and locks the baseline environment hash. Its `overrides` accept
   `raw_metrics` and `categories`, so a new metric can select a declared
   category or create one by naming it.
-- `milestone_relock_baseline` adopts human-reviewed changes to the current
-  schema or protected evaluation files as a new baseline. It preserves the full
-  journal, publishes it to Git notes immediately, and never changes an existing
-  record's trust level.
-- `milestone_stage_metrics` adds or replaces metric definitions after
-  initialisation. Each change opens a new baseline, so the chart draws a
-  definition boundary and tints the superseded segment instead of joining two
-  incomparable measurements into one trend.
-- `milestone_run_eval` pins the working tree to a commit, runs the pipeline in a
-  detached `git worktree`, extracts raw metrics with regex, JSONPath or CSV
-  extractors, evaluates derived formulas and hard constraints, and stores a
-  record with a trust tier.
+- `milestone_relock_baseline` adopts changes to the current schema or protected
+  evaluation files as a new baseline after explicit human approval (prompted via
+  DSH's session approval card when invoked by an Agent, or triggered directly via
+  `POST /api/milestone/relock`). It preserves the full journal, publishes it to
+  Git notes immediately, and never changes an existing record's trust level.
+- `milestone_stage_metrics` calibrates, adds, or updates metric and constraint
+  definitions (`raw_metrics`, `derived_metrics`, `categories`, `add_constraints`,
+  `constraints`, `remove_metrics`) under a **three-tier governance policy**:
+  - **Bootstrap (`0` eligible `VERIFIED` runs):** initial preset defaults are often
+    incomplete; the Agent can autonomously calibrate, add, or refine metrics and
+    constraints before optimization history begins (provided protected files on
+    disk still match the locked baseline).
+  - **Additive (after `VERIFIED` history exists):** adding new raw/derived metrics,
+    categories, or stricter constraints (`add_constraints`) runs autonomously.
+  - **Review-required:** modifying or removing existing metrics/constraints once
+    `VERIFIED` records exist—or staging while protected files differ from the
+    baseline—prompts the human for explicit approval and fails closed on
+    rejection without altering `schema.json`.
+  Each staged change opens a new baseline epoch (`metric_hashes`); superseded
+  definitions are excluded from the active Pareto frontier (`OUTDATED_DEFINITION`)
+  and separated on charts so incomparable measurements are never mixed.
+- `milestone_run_eval` synchronously pins the working tree to a commit under a
+  per-repository lock before returning `run_id`, then runs the pipeline in an
+  isolated `git worktree` (or self-contained sandbox clone), extracts raw metrics
+  with regex, JSONPath or CSV extractors, evaluates derived formulas in
+  topological order and hard constraints, and stores a record with a trust tier.
 - `milestone_annotate` appends the post-hoc attribution; recorded values and
   the hypothesis stay immutable.
 - `milestone_query_and_branch` reads history, computes the Pareto frontier, and
   can create a branch plus worktree from a historical record.
 
-A write guard rejects tool edits to the pipeline entry point, `tests/**` and
-`.dsh/milestone/**` for the presets that declare them.
+A write guard (`ctx.tools.guard`) rejects direct tool edits—including `write`,
+`edit`, `delete_file`, `move_file`, and multi-file `apply_patch` diffs—targeting
+the pipeline entry point, `tests/**` and `.dsh/milestone/**` for presets that
+declare them.
 
 ## Trust tiers
 
@@ -74,12 +90,14 @@ old TAINTED record remains evidence of the old, broken extractor.
 and a review reason.
 
 A **derived** metric is pure arithmetic over stored raw values, so adding or
-changing one applies to history immediately: every record is recomputed under
-the current formula when the panel or a query reads it, with no new evaluation.
-The stored record stays immutable and the reading strip marks such records as
-*derived recomputed*. The two sides of a formula change are therefore one
-comparable series, which is why a derived axis never shows a definition
-boundary.
+changing its formula applies to history immediately: every record is recomputed
+in dependency topological order under the current formula (and any constraints
+referencing it are re-evaluated) when the panel or a query reads it, with no new
+evaluation. The stored record stays immutable and the reading strip marks such
+records as *derived recomputed*. So long as the underlying raw extractors (`raw_deps`)
+remain unchanged, both sides of a derived formula change stay one comparable
+series; if an underlying raw extractor changes, dependent derived metrics split
+at that epoch boundary as well.
 
 A **raw** metric comes from the evaluation artefacts themselves, so changing its
 extractor can only take effect for later runs; the previous baseline is closed,

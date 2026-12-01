@@ -111,10 +111,10 @@
       "expr": "1000.0 / (target_period - wns)",
       "category": "hardware"
     },
-    "achieved_mhz": {
-      "label": "Achieved frequency",
+    "target_mhz": {
+      "label": "Target clock frequency",
       "unit": "MHz",
-      "goal": "maximize",
+      "goal": "none",
       "expr": "1000.0 / target_period",
       "category": "hardware"
     }

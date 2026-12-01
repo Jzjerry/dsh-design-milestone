@@ -20,10 +20,16 @@ export function commitViewport(labels) {
   };
 }
 
-export function viewportGestures(limits, onChange) {
+export function viewportGestures(limits, onChange, onPanStart) {
   return {
     limits,
-    pan: { enabled: true, mode: 'xy', threshold: 5, onPanComplete: onChange },
+    pan: {
+      enabled: true,
+      mode: 'xy',
+      threshold: 5,
+      ...(onPanStart ? { onPanStart } : {}),
+      onPanComplete: onChange,
+    },
     zoom: { mode: 'xy', wheel: { enabled: true, speed: 0.08 }, onZoomComplete: onChange },
   };
 }

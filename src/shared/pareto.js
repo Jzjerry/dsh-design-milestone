@@ -81,14 +81,66 @@ export function paretoFrontier(candidates, objectives) {
   return { frontier, dominated, excluded };
 }
 
-/** Rank summarized records; apply the same trust and constraint policy in all scope projections. */
-export function rankRecords(records, objectives, { includeTainted = false, ignoreConstraints = false } = {}) {
+/**
+ * Canonical epoch key of one metric under a given baseline.
+ *
+ * Raw metrics are keyed by their own extractor signature; derived metrics are
+ * recomputed from stored raw values, so they stay comparable across baselines
+ * unless one of their transitive raw dependencies changed its extractor.
+ *
+ * @param {string | null | undefined} baselineId
+ * @param {readonly { baseline_id: string, metric_hashes?: Record<string, string> | null }[] | undefined} epochs
+ * @param {string} metric
+ * @param {{ derived?: boolean, rawDeps?: readonly string[] }} [options]
+ */
+export function metricDefinitionKey(baselineId, epochs, metric, options = {}) {
+  if (options.derived) {
+    const deps = options.rawDeps ?? [];
+    if (deps.length === 0) return 'derived';
+    if (!epochs || epochs.length === 0) return `b:${baselineId ?? 'none'}`;
+    const epoch = epochs.find((entry) => entry.baseline_id === baselineId);
+    if (!epoch?.metric_hashes) return `b:${baselineId ?? 'none'}`;
+    return `d:${deps.map((dep) => `${dep}=${epoch.metric_hashes[dep] ?? `b:${baselineId ?? 'none'}`}`).join('&')}`;
+  }
+  if (!epochs || epochs.length === 0) return `b:${baselineId ?? 'none'}`;
+  const epoch = epochs.find((entry) => entry.baseline_id === baselineId);
+  const signature = epoch?.metric_hashes?.[metric];
+  return signature ? `s:${signature}` : `b:${baselineId ?? 'none'}`;
+}
+
+/** Rank summarized records; apply the same trust, constraint and epoch policy in all scope projections. */
+export function rankRecords(
+  records,
+  objectives,
+  { includeTainted = false, ignoreConstraints = false, includeOutdated = false, epochs, activeBaselineId } = {},
+) {
   const candidates = [], excluded = [];
-  for (const { record_id, trust_level, constraints_passed, values } of records) {
+  const checkEpochs = includeOutdated !== true && Array.isArray(epochs) && epochs.length > 0 && Boolean(activeBaselineId);
+  const activeKeys = checkEpochs
+    ? objectives.map((obj) =>
+        metricDefinitionKey(activeBaselineId, epochs, obj.metric, {
+          derived: obj.kind === 'derived',
+          rawDeps: obj.raw_deps,
+        }),
+      )
+    : null;
+
+  for (const { record_id, baseline_id, trust_level, constraints_passed, values } of records) {
     if (includeTainted !== true && trust_level !== 'VERIFIED' && trust_level !== 'ARTIFACT') {
       excluded.push({ record_id, reason: `TRUST_${trust_level ?? 'UNKNOWN'}` });
     } else if (ignoreConstraints !== true && constraints_passed !== true) {
       excluded.push({ record_id, reason: 'HARD_CONSTRAINT_FAILED' });
+    } else if (
+      activeKeys &&
+      objectives.some(
+        (obj, idx) =>
+          metricDefinitionKey(baseline_id, epochs, obj.metric, {
+            derived: obj.kind === 'derived',
+            rawDeps: obj.raw_deps,
+          }) !== activeKeys[idx],
+      )
+    ) {
+      excluded.push({ record_id, reason: 'OUTDATED_DEFINITION' });
     } else {
       candidates.push({ id: record_id, values });
     }

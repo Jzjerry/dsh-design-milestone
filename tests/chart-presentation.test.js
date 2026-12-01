@@ -163,3 +163,55 @@ test('delta tone and ideal corner follow the optimisation direction', () => {
   assert.ok(SESSION_SWATCHES.includes(sessionSwatch('abc')));
   assert.equal(sessionSwatch('abc'), sessionSwatch('abc'));
 });
+
+test('derived metric splits when a raw dependency changes, and overlays skip stale epochs', () => {
+  const epochs = [
+    { baseline_id: 'b1', metric_hashes: { raw_a: 'a1', raw_b: 'b1', ratio: 'r1' } },
+    { baseline_id: 'b2', metric_hashes: { raw_a: 'a2', raw_b: 'b1', ratio: 'r1' } },
+    { baseline_id: 'b3', metric_hashes: { raw_a: 'a2', raw_b: 'b1', ratio: 'r2' } },
+  ];
+  const points = [
+    { order: 0, x: 1, y: 1, record: { ...ok, baseline_id: 'b1' } },
+    { order: 1, x: 5, y: 5, record: { ...ok, baseline_id: 'b2' } },
+    { order: 2, x: 4, y: 6, record: { ...ok, baseline_id: 'b3' } },
+  ];
+  const derivedState = metricEpochs(points, epochs, 'ratio', { derived: true, rawDeps: ['raw_a', 'raw_b'] });
+  assert.deepEqual(derivedState.boundaries, [1]);
+  assert.deepEqual(derivedState.stale, [true, false, false]);
+
+  // Point 0 has smaller values (1, 1), which would dominate (5, 5) and (4, 6) if stale epochs leaked in!
+  assert.deepEqual(bestSoFar(points, 'minimize', derivedState.stale), { series: [null, 5, 5], best: 1 });
+  assert.deepEqual(frontier2d(points, 'minimize', 'minimize', derivedState.stale), [2, 1]);
+
+  // Comparable delta works across b2 -> b3 because rawDeps are unchanged, but refuses b1 -> b2!
+  const mkRow = (id, t, baseline_id, ratio) => ({
+    record_id: id,
+    evaluated_at: t,
+    baseline_id,
+    schema_hash: baseline_id,
+    session_id: 's1',
+    branch: 'main',
+    trust_level: 'VERIFIED',
+    constraints_passed: true,
+    values: { ratio },
+  });
+  const r1 = mkRow('r1', '2026-01-01T00:00:01Z', 'b1', 1);
+  const r2 = mkRow('r2', '2026-01-01T00:00:02Z', 'b2', 5);
+  const r3 = mkRow('r3', '2026-01-01T00:00:03Z', 'b3', 4);
+  const opts = { epochs, derived: true, rawDeps: ['raw_a', 'raw_b'] };
+  assert.equal(comparableDelta([r1, r2, r3], r2, 'ratio', opts), null);
+  assert.deepEqual(comparableDelta([r1, r2, r3], r3, 'ratio', opts), { delta: -1, record: r2 });
+});
+
+test('repeated evaluations on the same commit chain sequentially and feed child commits', () => {
+  const mk = (record_id, commit_id, parents, evaluated_at, branch = 'main') => ({
+    record: { record_id, commit_id, parents, evaluated_at, branch },
+  });
+  const ordered = topoOrder([
+    mk('c2_r1', 'c2', ['c1'], '2026-01-01T00:00:03Z'),
+    mk('c1_r2', 'c1', [], '2026-01-01T00:00:02Z'),
+    mk('c1_r1', 'c1', [], '2026-01-01T00:00:01Z'),
+  ]);
+  assert.deepEqual(ordered.map((p) => p.record.record_id), ['c1_r1', 'c1_r2', 'c2_r1']);
+  assert.deepEqual(branchEdges(ordered).map((e) => [e.from, e.to]), [[0, 1], [1, 2]]);
+});

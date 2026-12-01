@@ -7,7 +7,15 @@
  */
 import path from 'node:path';
 
-const DETAIL_TOOLS = new Set(['write', 'edit', 'apply_patch', 'str_replace_editor', 'create_file']);
+const DETAIL_TOOLS = new Set([
+  'write',
+  'edit',
+  'apply_patch',
+  'str_replace_editor',
+  'create_file',
+  'delete_file',
+  'move_file',
+]);
 
 /**
  * @typedef {{ exact: Set<string>, prefixes: string[] }} ProtectedMatcher
@@ -67,11 +75,47 @@ export function targetsOf(args) {
   const targets = [];
   if (!args || typeof args !== 'object') return targets;
   const record = /** @type {Record<string, unknown>} */ (args);
-  for (const key of ['path', 'file_path', 'filePath', 'target', 'filename', 'new_path', 'destination']) {
+  for (const key of ['path', 'file_path', 'filePath', 'target', 'filename', 'new_path', 'destination', 'source']) {
     const value = record[key];
-    if (typeof value === 'string') targets.push(value);
+    if (typeof value === 'string' && value.trim() !== '') targets.push(value.trim());
+  }
+  for (const patchKey of ['input', 'patch', 'diff']) {
+    const patchText = record[patchKey];
+    if (typeof patchText === 'string' && patchText !== '') {
+      targets.push(...patchTargets(patchText));
+    }
   }
   return targets;
+}
+
+/**
+ * Extract target paths from Codex-style (`*** Update File: ...`) and unified
+ * diff (`--- a/...`, `+++ b/...`) patch payloads so `apply_patch` cannot bypass
+ * baseline file protection.
+ *
+ * @param {string} patch
+ * @returns {string[]}
+ */
+export function patchTargets(patch) {
+  /** @type {Set<string>} */
+  const paths = new Set();
+  const codexPrefixes = ['*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: '];
+  for (const rawLine of patch.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    for (const prefix of codexPrefixes) {
+      if (line.startsWith(prefix)) {
+        const candidate = line.slice(prefix.length).trim();
+        if (candidate) paths.add(candidate);
+      }
+    }
+    if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      const token = line.slice(4).split('\t')[0].trim();
+      if (token && token !== '/dev/null') {
+        paths.add(token.replace(/^[ab]\//, ''));
+      }
+    }
+  }
+  return [...paths];
 }
 
 /** @param {string} name */

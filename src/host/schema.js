@@ -232,8 +232,14 @@ export function validateSchema(input) {
   if (Object.keys(categories).length > 0) schema.categories = categories;
   else delete schema.categories;
 
-  // Compile once so dependency cycles surface at validation time.
-  compileAll(schema.derived_metrics, schema.constraints);
+  // Compile once so dependency cycles surface at validation time, and retain the
+  // topological evaluation plan without polluting JSON serialisation or hashes.
+  const plan = compileAll(schema.derived_metrics, schema.constraints);
+  Object.defineProperty(schema, '__plan', {
+    value: plan,
+    enumerable: false,
+    configurable: true,
+  });
   return schema;
 }
 
@@ -266,13 +272,51 @@ function categoryLabel(schema, category) {
   return schema.categories?.[category]?.label ?? null;
 }
 
+/**
+ * Transitive raw-metric dependencies of a derived metric, sorted stably.
+ *
+ * @param {Record<string, any>} schema
+ * @param {string} rootName
+ * @returns {string[]}
+ */
+export function rawDependenciesOf(schema, rootName) {
+  const raw = schema?.raw_metrics ?? {};
+  const derived = schema?.derived_metrics ?? {};
+  const compiled = schema?.__plan?.compiled;
+  const seen = new Set();
+  const rawDeps = new Set();
+  const walk = (name) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    if (Object.hasOwn(raw, name)) {
+      rawDeps.add(name);
+      return;
+    }
+    const spec = derived[name];
+    if (!spec) return;
+    const expr = compiled?.get(name) ?? compileExpression(spec.expr);
+    for (const dep of expr.deps) walk(dep);
+  };
+  walk(rootName);
+  return [...rawDeps].sort();
+}
+
 /** @param {Record<string, any>} schema */
 export function metricCatalog(schema) {
-  /** @type {Record<string, { name: string, label: string, unit: string, goal: string, kind: 'raw' | 'derived', category: string, categoryLabel: string | null }>} */
+  /** @type {Record<string, { name: string, label: string, unit: string, goal: string, kind: 'raw' | 'derived', category: string, categoryLabel: string | null, raw_deps?: string[] }>} */
   const catalog = {};
   const entry = (name, metric, kind) => {
     const category = metric.category || inferCategory(name);
-    catalog[name] = { name, label: metric.label, unit: metric.unit, goal: metric.goal, kind, category, categoryLabel: categoryLabel(schema, category) };
+    catalog[name] = {
+      name,
+      label: metric.label,
+      unit: metric.unit,
+      goal: metric.goal,
+      kind,
+      category,
+      categoryLabel: categoryLabel(schema, category),
+      ...(kind === 'derived' ? { raw_deps: rawDependenciesOf(schema, name) } : {}),
+    };
   };
   for (const [name, metric] of Object.entries(schema.raw_metrics ?? {})) entry(name, metric, 'raw');
   for (const [name, metric] of Object.entries(schema.derived_metrics ?? {})) entry(name, metric, 'derived');

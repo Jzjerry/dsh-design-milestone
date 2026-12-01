@@ -46,6 +46,7 @@ export function axisOptions(data) {
   const metrics = (data?.metrics || []).map((metric) => ({
     key: metric.name,
     kind: metric.kind || 'raw',
+    rawDeps: metric.raw_deps ?? [],
     label: metric.label || metric.name,
     unit: metric.unit || '',
     goal: metric.goal || 'none',
@@ -77,22 +78,27 @@ export function logApplicable(values) {
 /**
  * Delta against the immediately preceding point in commit order, keyed by
  * record id, so a tooltip can compare a point with the run before it.
+ * Cross-epoch transitions suppress deltas so changed definitions are never subtracted.
  *
  * @param {readonly { x: unknown, y: unknown, order: number, record: { record_id: string } }[]} points
+ * @param {{ xKeys?: readonly string[] | null, yKeys?: readonly string[] | null }} [epochs]
  */
-export function previousPoints(points) {
-  const ranked = [...(points || [])].sort((a, b) => a.order - b.order);
+export function previousPoints(points, epochs = {}) {
+  const indexed = (points || []).map((point, index) => ({ point, index })).sort((a, b) => a.point.order - b.point.order);
   const previous = new Map();
   let last = null;
-  for (const point of ranked) {
+  for (const current of indexed) {
+    const { point, index } = current;
     if (last) {
+      const sameX = !epochs.xKeys || epochs.xKeys[index] === epochs.xKeys[last.index];
+      const sameY = !epochs.yKeys || epochs.yKeys[index] === epochs.yKeys[last.index];
       previous.set(point.record?.record_id, {
-        point: last,
-        dx: typeof point.x === 'number' && typeof last.x === 'number' ? point.x - last.x : null,
-        dy: typeof point.y === 'number' && typeof last.y === 'number' ? point.y - last.y : null,
+        point: last.point,
+        dx: sameX && typeof point.x === 'number' && typeof last.point.x === 'number' ? point.x - last.point.x : null,
+        dy: sameY && typeof point.y === 'number' && typeof last.point.y === 'number' ? point.y - last.point.y : null,
       });
     }
-    last = point;
+    last = current;
   }
   return previous;
 }

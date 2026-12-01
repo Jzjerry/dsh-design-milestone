@@ -6,7 +6,7 @@ export function registerPanelRoute({ ctx, service }) {
   const agents = ctx.get('agents');
   if (!connection?.fetch || !agents) return;
 
-  return connection.fetch.register({
+  const disposeSnapshot = connection.fetch.register({
     path: '/api/milestone/snapshot',
     methods: ['GET'],
     requestBody: 'buffered',
@@ -28,6 +28,42 @@ export function registerPanelRoute({ ctx, service }) {
       }
     },
   });
+
+  const disposeRelock = connection.fetch.register({
+    path: '/api/milestone/relock',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    async fetch(request) {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return failure(400, 'INVALID_ARGUMENT', 'Request body must be valid JSON.');
+      }
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+      if (!sessionId) return failure(400, 'INVALID_ARGUMENT', 'sessionId is required');
+      const agent = agents.get(sessionId);
+      if (!agent) return failure(404, 'SESSION_UNAVAILABLE', 'This Session is no longer active.');
+      try {
+        const result = await service.relockBaseline(
+          {
+            expectedBaselineId: String(body?.expectedBaselineId ?? ''),
+            reason: String(body?.reason ?? ''),
+          },
+          { agent, actor: 'human' },
+        );
+        return json({ ok: true, ...result });
+      } catch (error) {
+        const { code, message } = describeFailure(error);
+        return failure(code === 'INVALID_ARGUMENT' || code === 'NOT_INITIALIZED' ? 400 : 500, code, message);
+      }
+    },
+  });
+
+  return () => {
+    disposeSnapshot?.();
+    disposeRelock?.();
+  };
 }
 
 function failure(status, code, message) {

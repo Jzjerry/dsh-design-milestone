@@ -1,4 +1,5 @@
 import { comparableDelta, deltaTone } from './chart-presentation.js';
+import { metricDefinitionKey } from './pareto.js';
 
 const HAND = `"Segoe Print","Bradley Hand","Chalkboard SE","Comic Neue","Comic Sans MS","Kalam","Caveat",cursive`;
 const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace';
@@ -200,7 +201,7 @@ export function commitSummaries(index) {
 
 export function createRecordArchive(React) {
   const h = React.createElement;
-  return function Archive({ records = [], metrics = [], objectives = [], frontier, t, selectedId, locate, onShowChart, skin = 'native', motion = 'light' }) {
+  return function Archive({ records = [], metrics = [], objectives = [], epochs = [], frontier, t, selectedId, locate, onShowChart, skin = 'native', motion = 'light' }) {
     const [query, setQuery] = React.useState('');
     const [page, setPage] = React.useState(0);
     const [openGroups, setGroups] = React.useState(() => new Set());
@@ -285,9 +286,17 @@ export function createRecordArchive(React) {
     const deltaFor = (r, key, goalDir) => {
       const val = r?.values?.[key];
       if (typeof val !== 'number' || !Number.isFinite(val)) return null;
-      const strict = comparableDelta(records, r, key);
+      const meta = byMeta.get(key);
+      const epochOpts = { epochs, derived: meta?.kind === 'derived', rawDeps: meta?.raw_deps };
+      const strict = comparableDelta(records, r, key, epochOpts);
       if (strict) return { delta: strict.delta, tone: deltaTone(strict.delta, goalDir) };
-      const prev = priorById.get(r.record_id)?.values?.[key];
+      const prevRecord = priorById.get(r.record_id);
+      if (prevRecord && Array.isArray(epochs) && epochs.length > 0) {
+        const currDef = metricDefinitionKey(r.baseline_id, epochs, key, epochOpts);
+        const prevDef = metricDefinitionKey(prevRecord.baseline_id, epochs, key, epochOpts);
+        if (currDef !== prevDef) return null;
+      }
+      const prev = prevRecord?.values?.[key];
       if (typeof prev === 'number' && Number.isFinite(prev)) {
         const d = val - prev;
         return { delta: d, tone: deltaTone(d, goalDir) };

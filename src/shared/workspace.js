@@ -130,7 +130,7 @@ export function createWorkspace(React, Chart) {
       h('section', { hidden: view === 'archive' || loading || !records.length, className: 'ms-pane', ref: chartPane, tabIndex: -1, 'aria-label': t('ui.' + mode) },
         h(Chart, { data, t, mode, selectedId, onSelect, onDetails, skin, motion, cue })),
       h('section', { hidden: view !== 'archive' || loading || !records.length, className: 'ms-pane', 'aria-label': t('ui.archive') },
-        h(Archive, { key: scope, records, metrics: data.metrics, objectives: data.objectives, frontier, t, selectedId, locate, onShowChart, skin, motion })),
+        h(Archive, { key: scope, records, metrics: data.metrics, objectives: data.objectives, epochs: data.metric_epochs, frontier, t, selectedId, locate, onShowChart, skin, motion })),
     );
   };
 }

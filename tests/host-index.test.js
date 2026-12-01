@@ -49,15 +49,18 @@ async function waitForFile(file, timeoutMs = 5000) {
 
 function mockContext(repoRoot, options = {}) {
   const registered = [];
+  const toolDefs = new Map();
   const effects = [];
   const handlers = new Map();
   let guard;
+  let promptSection;
   const ctx = {
     subprocess: subprocessShim(),
     logger: { info() {}, warn() {} },
     tools: {
       register(definition) {
         registered.push(definition.name);
+        toolDefs.set(definition.name, definition);
         return () => {};
       },
       guard(callback) {
@@ -67,6 +70,8 @@ function mockContext(repoRoot, options = {}) {
     },
     get(name) {
       if (name === 'workingDirectory') return { ensure: async () => repoRoot };
+      if (name === 'systemPrompt') return { section: (spec) => { promptSection = spec; return () => {}; } };
+      if (name in options) return options[name];
       return undefined;
     },
     effect(callback) {
@@ -78,7 +83,7 @@ function mockContext(repoRoot, options = {}) {
       return () => {};
     },
   };
-  return { ctx, registered, handlers, getGuard: () => guard, options };
+  return { ctx, registered, toolDefs, handlers, getGuard: () => guard, getPromptSection: () => promptSection, options };
 }
 
 test('the registered DSH guard returns undefined for allowed and agent-less calls', async () => {
@@ -110,11 +115,9 @@ test('the registered DSH guard returns undefined for allowed and agent-less call
     guard({ agent: { id: 'session_test' }, name: 'write', arguments: { path: 'src/main.c' } }),
     undefined,
   );
-  assert.match(
-    guard({ agent: { id: 'session_test' }, name: 'write', arguments: { path: 'scripts/milestone/eval.mjs' } })
-      .reason,
-    /protected baseline file/,
-  );
+  const denied = guard({ agent: { id: 'session_test' }, name: 'write', arguments: { path: 'scripts/milestone/eval.mjs' } });
+  assert.equal(typeof denied, 'string');
+  assert.match(denied, /protected baseline file/);
 });
 
 test('a new Agent in an uninitialised repository receives the default metrics', async () => {
@@ -144,4 +147,67 @@ test('automatic initialisation never overwrites an existing evaluation script', 
   const script = await fs.readFile(path.join(repo.root, 'scripts/milestone/eval.mjs'), 'utf8');
   assert.match(script, /process\.exit\(0\)/);
   assert.ok(await fs.stat(path.join(repo.root, '.dsh/milestone/schema.json')));
+});
+
+test('host governance approval integrates with DSH userQuestions and approval services, and skips non-Git prompts', async () => {
+  const repo = await makeRepo();
+  let answerOption = 'Reject';
+  const asked = [];
+  const { ctx, toolDefs, getPromptSection } = mockContext(repo.root, {
+    userQuestions: {
+      async ask(request) {
+        asked.push(request);
+        return { answers: [{ id: request.questions[0].id, selected: [answerOption] }] };
+      },
+    },
+  });
+  const service = apply(ctx, { autoInitOnAgentCreate: false });
+  assert.ok(getPromptSection().text({ agent: { id: 'git_agent' } }).includes('Milestone'));
+
+  const agent = { id: 'gov_agent' };
+  const init = await service.initProject({ preset: 'code_stats' }, { agent });
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'add eval');
+  await service.runEval({ hypothesis: 'baseline' }, { agent, sessionId: agent.id });
+
+  const stageTool = toolDefs.get('milestone_stage_metrics');
+  await assert.rejects(
+    () => stageTool.execute(
+      {
+        expected_baseline_id: init.baseline_id,
+        reason: 'Change existing objective direction',
+        raw_metrics: { total_loc: { goal: 'maximize' } },
+      },
+      { agent, callId: 'call_q1' },
+    ),
+    /APPROVAL_REQUIRED/,
+  );
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].questions[0].intent.kind, 'approval');
+
+  answerOption = 'Approve';
+  const approved = await stageTool.execute(
+    {
+      expected_baseline_id: init.baseline_id,
+      reason: 'Change existing objective direction with user approval',
+      raw_metrics: { total_loc: { goal: 'maximize' } },
+    },
+    { agent, callId: 'call_q2' },
+  );
+  assert.equal(approved.approval, 'user-approved');
+
+  // Non-Git directory marks agent so systemPrompt.section returns null until disposed.
+  const nonGitDir = await fs.mkdtemp('/tmp/milestone-nongit-');
+  try {
+    const nonGit = mockContext(nonGitDir, {});
+    apply(nonGit.ctx, {});
+    const nonGitAgent = { id: 'non_git_session' };
+    nonGit.handlers.get('agent/created')({ agent: nonGitAgent });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(nonGit.getPromptSection().text({ agent: nonGitAgent }), '');
+    nonGit.handlers.get('agent/disposed')({ agent: nonGitAgent });
+    assert.ok(nonGit.getPromptSection().text({ agent: nonGitAgent }).includes('Milestone'));
+  } finally {
+    await fs.rm(nonGitDir, { recursive: true, force: true });
+  }
 });

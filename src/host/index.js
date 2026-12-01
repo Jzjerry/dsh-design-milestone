@@ -79,6 +79,8 @@ export function apply(ctx, config = {}) {
       if (typeof cwd === 'string' && cwd !== '') return cwd;
       throw new Error('No working directory service is available for this Session');
     },
+    confirmGovernance: ({ kind, agent, callId, signal, reason, summary, detail }) =>
+      requestGovernanceApproval(ctx, { kind, agent, callId, signal, reason, summary, detail }),
   });
 
   ctx.effect(() => {
@@ -93,7 +95,7 @@ export function apply(ctx, config = {}) {
   if (settings.protectFiles !== false) {
     ctx.effect(() =>
       ctx.tools.guard((execution) =>
-        service.protectionDenial(execution.agent, execution.name, execution.arguments),
+        service.protectionDenial(execution.agent, execution.name, execution.arguments)?.reason,
       ),
     );
   }
@@ -103,7 +105,7 @@ export function apply(ctx, config = {}) {
       systemPrompt.section({
         name: 'milestone-loop',
         order: 950,
-        text: () => SYSTEM_PROMPT,
+        text: (context) => (service.shouldInjectPrompt(context?.scope ?? context?.agent) ? SYSTEM_PROMPT : ''),
       }),
     );
   }
@@ -130,7 +132,9 @@ export function apply(ctx, config = {}) {
         const initialised = await service.initProject({ preset }, { agent });
         ctx.logger?.info?.(`[milestone] initialised '${preset}' automatically (baseline ${initialised.baseline_id})`);
       } catch (error) {
-        ctx.logger?.warn?.(`[milestone] automatic initialisation failed: ${error?.message ?? error}`);
+        if (error?.code !== 'ALREADY_INITIALIZED') {
+          ctx.logger?.warn?.(`[milestone] automatic initialisation failed: ${error?.message ?? error}`);
+        }
       }
     })().catch(() => {
       // A Session outside a Git repository simply has no Milestone state.
@@ -138,7 +142,87 @@ export function apply(ctx, config = {}) {
     return undefined;
   });
 
+  ctx.on('agent/disposed', ({ agent }) => {
+    service.forgetAgent(agent);
+    return undefined;
+  });
+
   return service;
+}
+
+/**
+ * Route governance approval through DSH's interactive `ctx.userQuestions` seam
+ * (with an approval-intent card showing the rule diff), falling back to
+ * `ctx.approval` when available and failing closed otherwise.
+ */
+async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, reason, summary, detail }) {
+  if (!agent) return { approved: false, reason: 'Governance approval requires an active Session agent.' };
+
+  const userQuestions = ctx.get('userQuestions');
+  if (userQuestions?.ask) {
+    try {
+      const answer = await userQuestions.ask({
+        agent,
+        ...(signal ? { signal } : {}),
+        ...(callId ? { wait: { callId } } : {}),
+        questions: [
+          {
+            id: 'milestone-governance',
+            header: 'Milestone',
+            question: summary.en,
+            detail,
+            options: [
+              { label: 'Approve', description: 'Apply this rule change as a new auditable baseline.' },
+              { label: 'Reject', description: 'Keep the active baseline and metric definitions unchanged.' },
+            ],
+            intent: {
+              kind: 'approval',
+              approve: 'Approve',
+              reject: 'Reject',
+              subject: { name: 'Milestone' },
+              display: {
+                question: summary,
+                detail: { en: detail, zh: detail },
+                approve: { en: 'Approve', zh: '批准' },
+              },
+            },
+          },
+        ],
+      });
+      const item = answer?.answers?.find((entry) => entry.id === 'milestone-governance');
+      const approved = item?.selected?.length === 1 && item.selected[0] === 'Approve';
+      return approved
+        ? { approved: true }
+        : { approved: false, reason: 'The user declined the baseline / metric rule change.' };
+    } catch (error) {
+      if (signal?.aborted || error?.code === 'ASK_ABORTED' || error?.code === 'ASK_CANCELLED') {
+        return { approved: false, reason: 'Governance approval was cancelled.' };
+      }
+      // Fall through to ctx.approval when userQuestions has no attached interactive surface.
+    }
+  }
+
+  const approval = ctx.get('approval');
+  if (approval?.request) {
+    try {
+      const outcome = await approval.request({
+        agent,
+        toolName: `milestone_${kind}`,
+        ...(callId ? { callId } : {}),
+        reason: `${summary.en} — ${reason}`,
+        displayReason: summary,
+        ...(signal ? { signal } : {}),
+      });
+      if (outcome === 'allowed-once') return { approved: true };
+      if (outcome === 'rejected') return { approved: false, reason: 'The user rejected the baseline / metric rule change.' };
+      if (outcome === 'cancelled') return { approved: false, reason: 'Governance approval was cancelled.' };
+      return { approved: false, reason: 'No interactive approval channel is available in this session.' };
+    } catch {
+      return { approved: false, reason: 'Governance approval could not be completed outside an active turn.' };
+    }
+  }
+
+  return { approved: false };
 }
 
 /**
