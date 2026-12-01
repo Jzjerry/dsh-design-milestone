@@ -2,7 +2,7 @@
 
 > 对应计划：[implementation-plan.md](./implementation-plan.md)  
 > 当前阶段：Host 评测闭环、三层指标治理（Bootstrap / Additive / Review-required）、Metric Epoch 隔离与三皮肤右栏工作台均已落地并通过回归验证  
-> 最近验证：`node --test 'tests/*.test.js'` 99/99 通过；`npm run build:client` 打包无警告。
+> 最近验证：`node --test 'tests/*.test.js'` 102/102 通过；`npm run build:client` 打包无警告。
 
 ## 1. 已完成
 
@@ -16,13 +16,13 @@
 | Schema | `src/host/schema.js` | 预设加载、完整校验、配方哈希、自定义分类、派生指标传递依赖 `raw_deps` |
 | Journal | `src/host/journal.js` | 单仓库共享实例缓存（跟踪 `ino` 感知外部重建）、append-only、损坏尾行隔离、索引重建 |
 | Git | `src/host/git.js` | 注入式 `exec`，提交、worktree、独立沙箱克隆、notes、分支 worktree |
-| 执行服务 | `src/host/service.js` | 两阶段后台评测（锁内同步固定 Commit 与基线指纹）、三层指标演进治理、派生回填与约束重算、历史/Pareto/分叉 |
+| 执行服务 | `src/host/service.js` | 两阶段后台评测（锁内同步固定 Commit 与基线指纹）、锁内一站式规则变更与三层指标演进治理、按仓库隔离的活跃评测、派生回填与约束重算、历史/Pareto/分叉 |
 | 文件保护 | `src/host/protection.js` | 拦截 `write`/`edit`/`delete_file`/`move_file`/`apply_patch`（含 Codex Patch 与 Unified Diff 路径解析），`.dsh/milestone/**` 恒保护 |
 | 工具 | `src/host/tools.js` | 六个工具：`init_project` / `relock_baseline` / `stage_metrics` / `run_eval` / `annotate` / `query_and_branch` |
 | 插件入口 | `src/host/index.js` | 工具注册、遵循 `string \| undefined` 契约的 `guard`、非 Git 会话免注入提示词、`userQuestions` + `approval` 治理审批桥接 |
 | 预设 | `presets/*.json` | `code_stats`（含模板脚本）、`gpu_kernel`、`ic_vivado`（修正 `target_mhz` 为 `goal: "none"` 避免伪优化） |
 | 元数据 | `locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md` | 双语标题/描述、详情文档、原始图标 |
-| 测试 | `tests/*.test.js` | 99 个用例，覆盖三层治理、Epoch 隔离、后台并发防篡改、`apply_patch` 拦截、面板路由、图表交互与多会话隔离 |
+| 测试 | `tests/*.test.js` | 102 个用例，覆盖三层治理、Epoch 隔离、后台并发防篡改、规则变更临界区与 schema 哈希稳定性、按仓库的活跃评测隔离、`apply_patch` 拦截、面板路由、图表交互与多会话隔离 |
 | 面板（Host） | [panel.js](../src/host/panel.js)、`MilestoneService.panelSnapshot()` | `/api/milestone/snapshot` (`GET`) 与 `/api/milestone/relock` (`POST`, `actor: 'human'`) 走 DSH Connection |
 | 面板（Client） | [client.js](../client.js) | 右栏正文与标题按 tab type 的 `id` 注册；含可切换 X/Y 轴的折线图与记录列表 |
 | 可视化曲线 | [client.src.js](../client.src.js) `Chart`、[client.js](../client.js) | Chart.js v4；折线图与散点图可切换，X 轴默认是提交短 hash 的分类轴，缺失值的记录不落点；交付物是 esbuild 打包的单文件 |

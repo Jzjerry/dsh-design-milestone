@@ -101,6 +101,25 @@ export class MilestoneService {
   }
 
   /**
+   * Run ids of evaluations still in flight for one repository. Pinning a commit
+   * and rewriting rules are mutually exclusive, so both `relockBaseline` and
+   * `stageMetrics` refuse while a run of the same repository is active.
+   *
+   * @param {string} repoRoot
+   * @returns {string[]}
+   */
+  activeRunIdsFor(repoRoot) {
+    const key = path.resolve(repoRoot);
+    const ids = [];
+    for (const [runId, run] of this.activeRuns) {
+      // An entry without a recorded root predates scoping or was registered by a
+      // caller that could not resolve one; treat it as blocking everything.
+      if (run.repoRoot === undefined || run.repoRoot === key) ids.push(runId);
+    }
+    return ids;
+  }
+
+  /**
    * Return the shared in-memory Journal for `dir`, reloading only if the file
    * on disk was deleted or replaced (different inode) since it was opened.
    *
@@ -447,131 +466,140 @@ export class MilestoneService {
   }
 
   /**
-   * Lock the current, human-reviewed schema and protected files as a new
-   * baseline. Existing records and baseline events stay immutable.
+   * Lock the current schema and protected files as a new baseline. Existing
+   * records and baseline events stay immutable.
    *
    * @param {{ expectedBaselineId: string, reason: string }} args
    * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal, governanceOverride?: Record<string, any> }} options
    */
-  async relockBaseline(args, { agent, actor = 'system', callId, signal, governanceOverride } = { agent: undefined }) {
-    const expected = typeof args.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
-    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
-    if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
-    if (reason.length < 8 || reason.length > 2000) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'reason must explain the baseline change in 8-2000 characters');
-    }
-    if (this.activeRuns.size > 0) {
+  async relockBaseline(args, options = {}) {
+    // Reject a malformed request before resolving a working directory or waiting
+    // on the repository lock; `relockBaselineLocked` validates again for direct
+    // callers.
+    relockRequest(args);
+    const outerContext = await this.context(options.agent);
+    return this.withRepoLock(outerContext.git.root, () => this.relockBaselineLocked(args, options));
+  }
+
+  /**
+   * Locking body shared with `stageMetrics`, which persists a schema edit and
+   * locks it inside one critical section. Callers must already hold the
+   * repository lock, so this method never acquires it again.
+   *
+   * @param {{ expectedBaselineId: string, reason: string }} args
+   * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal, governanceOverride?: Record<string, any> }} options
+   */
+  async relockBaselineLocked(args, { agent, actor = 'system', callId, signal, governanceOverride } = {}) {
+    const { expected, reason } = relockRequest(args);
+    const context = await this.context(agent);
+    const index = context.journal.index();
+    if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+    const activeRunIds = this.activeRunIdsFor(context.git.root);
+    if (activeRunIds.length > 0) {
       fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before relocking the baseline', {
-        run_ids: [...this.activeRuns.keys()],
+        run_ids: activeRunIds,
+      });
+    }
+    if (index.baseline.baseline_id !== expected) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before relocking', {
+        expected_baseline_id: expected,
+        active_baseline_id: index.baseline.baseline_id,
       });
     }
 
-    const outerContext = await this.context(agent);
-    return this.withRepoLock(outerContext.git.root, async () => {
-      const context = await this.context(agent);
-      const index = context.journal.index();
-      if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
-      if (index.baseline.baseline_id !== expected) {
-        fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before relocking', {
-          expected_baseline_id: expected,
-          active_baseline_id: index.baseline.baseline_id,
+    // Deliberately read only the existing on-disk state. This operation cannot
+    // author extractor rules, constraints, metrics or pipeline commands.
+    const schema = await this.readSchema(context.dir);
+    const env = await this.environmentFingerprint(context.git.root, schema);
+    if (env.hash === index.baseline.eval_env_hash) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
+    }
+
+    const metricHashes = metricSignatures(schema);
+    // A legacy baseline stored no per-metric signatures, so it cannot claim a diff.
+    const changedMetrics = index.baseline.metric_hashes
+      ? diffMetrics(index.baseline.metric_hashes, metricHashes)
+      : [];
+
+    let governance = governanceOverride;
+    if (!governance) {
+      if (actor === 'agent') {
+        const changedSummary = changedMetrics.length
+          ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
+          : 'protected evaluation files or pipeline fingerprint changed on disk';
+        await this.requireGovernanceApproval({
+          kind: 'relock_baseline',
+          agent,
+          callId,
+          signal,
+          reason,
+          summary: {
+            en: `Approve relocking Milestone baseline (${changedSummary})?`,
+            zh: `是否批准重新锁定 Milestone 评测基线（${changedSummary}）？`,
+          },
+          detail: [
+            `### Baseline relock request`,
+            `- **Active baseline**: \`${index.baseline.baseline_id}\``,
+            `- **Change**: ${changedSummary}`,
+            `- **Protected files**: ${schema.eval_pipeline.protected_files.map((f) => `\`${f}\``).join(', ') || 'none'}`,
+            `- **Reason**: ${reason}`,
+          ].join('\n'),
+          contextDetails: { baseline_id: index.baseline.baseline_id, changed_metrics: changedMetrics },
         });
+        governance = { tier: 'review_required', actor: 'agent', approval: 'user-approved' };
+      } else {
+        governance = { tier: 'review_required', actor, approval: actor === 'human' ? 'user-approved' : 'autonomous' };
       }
+    }
 
-      // Deliberately read only the existing on-disk state. This operation cannot
-      // author extractor rules, constraints, metrics or pipeline commands.
-      const schema = await this.readSchema(context.dir);
-      const env = await this.environmentFingerprint(context.git.root, schema);
-      if (env.hash === index.baseline.eval_env_hash) {
-        fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
-      }
-
-      const metricHashes = metricSignatures(schema);
-      // A legacy baseline stored no per-metric signatures, so it cannot claim a diff.
-      const changedMetrics = index.baseline.metric_hashes
-        ? diffMetrics(index.baseline.metric_hashes, metricHashes)
-        : [];
-
-      let governance = governanceOverride;
-      if (!governance) {
-        if (actor === 'agent') {
-          const changedSummary = changedMetrics.length
-            ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
-            : 'protected evaluation files or pipeline fingerprint changed on disk';
-          await this.requireGovernanceApproval({
-            kind: 'relock_baseline',
-            agent,
-            callId,
-            signal,
-            reason,
-            summary: {
-              en: `Approve relocking Milestone baseline (${changedSummary})?`,
-              zh: `是否批准重新锁定 Milestone 评测基线（${changedSummary}）？`,
-            },
-            detail: [
-              `### Baseline relock request`,
-              `- **Active baseline**: \`${index.baseline.baseline_id}\``,
-              `- **Change**: ${changedSummary}`,
-              `- **Protected files**: ${schema.eval_pipeline.protected_files.map((f) => `\`${f}\``).join(', ') || 'none'}`,
-              `- **Reason**: ${reason}`,
-            ].join('\n'),
-            contextDetails: { baseline_id: index.baseline.baseline_id, changed_metrics: changedMetrics },
-          });
-          governance = { tier: 'review_required', actor: 'agent', approval: 'user-approved' };
-        } else {
-          governance = { tier: 'review_required', actor, approval: actor === 'human' ? 'user-approved' : 'autonomous' };
-        }
-      }
-
-      const baselineId = `bl_${randomUUID().slice(0, 8)}`;
-      const head = await this.headOrNull(context.git);
-      await context.journal.append('baseline.locked', {
-        baseline_id: baselineId,
-        previous_baseline_id: index.baseline.baseline_id,
-        schema_hash: schemaHash(schema),
-        eval_env_hash: env.hash,
-        commit: head,
-        protected_files: schema.eval_pipeline.protected_files,
-        metric_hashes: metricHashes,
-        changed_metrics: changedMetrics,
-        governance,
-        reason,
-      });
-      this.cacheMatcher(agent, context.git.root, schema);
-
-      let published = false;
-      let publishWarning;
-      if (head) {
-        published = await this.publishJournal(context, head).then(() => true).catch((error) => {
-          publishWarning = `The baseline was locked locally, but Git notes publication failed: ${error.message}`;
-          this.logger.warn(publishWarning);
-          return false;
-        });
-      }
-
-      const matcher = buildMatcher(schema.eval_pipeline.protected_files);
-      const dirty = await context.git.status();
-      const uncommitted = dirty.map((entry) => entry.path)
-        .filter((file) => isProtected(matcher, context.git.root, file) && !file.startsWith(`${this.journalDir}/`));
-      return {
-        previous_baseline_id: index.baseline.baseline_id,
-        baseline_id: baselineId,
-        previous_eval_env_hash: index.baseline.eval_env_hash,
-        eval_env_hash: env.hash,
-        schema_hash: schemaHash(schema),
-        commit: head,
-        protected_files: schema.eval_pipeline.protected_files,
-        changed_metrics: changedMetrics,
-        metric_hashes: metricHashes,
-        governance,
-        governance_tier: governance.tier,
-        approval: governance.approval,
-        uncommitted_protected_files: uncommitted,
-        published,
-        publish_warning: publishWarning,
-        note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
-      };
+    const baselineId = `bl_${randomUUID().slice(0, 8)}`;
+    const head = await this.headOrNull(context.git);
+    await context.journal.append('baseline.locked', {
+      baseline_id: baselineId,
+      previous_baseline_id: index.baseline.baseline_id,
+      schema_hash: schemaHash(schema),
+      eval_env_hash: env.hash,
+      commit: head,
+      protected_files: schema.eval_pipeline.protected_files,
+      metric_hashes: metricHashes,
+      changed_metrics: changedMetrics,
+      governance,
+      reason,
     });
+    this.cacheMatcher(agent, context.git.root, schema);
+
+    let published = false;
+    let publishWarning;
+    if (head) {
+      published = await this.publishJournal(context, head).then(() => true).catch((error) => {
+        publishWarning = `The baseline was locked locally, but Git notes publication failed: ${error.message}`;
+        this.logger.warn(publishWarning);
+        return false;
+      });
+    }
+
+    const matcher = buildMatcher(schema.eval_pipeline.protected_files);
+    const dirty = await context.git.status();
+    const uncommitted = dirty.map((entry) => entry.path)
+      .filter((file) => isProtected(matcher, context.git.root, file) && !file.startsWith(`${this.journalDir}/`));
+    return {
+      previous_baseline_id: index.baseline.baseline_id,
+      baseline_id: baselineId,
+      previous_eval_env_hash: index.baseline.eval_env_hash,
+      eval_env_hash: env.hash,
+      schema_hash: schemaHash(schema),
+      commit: head,
+      protected_files: schema.eval_pipeline.protected_files,
+      changed_metrics: changedMetrics,
+      metric_hashes: metricHashes,
+      governance,
+      governance_tier: governance.tier,
+      approval: governance.approval,
+      uncommitted_protected_files: uncommitted,
+      published,
+      publish_warning: publishWarning,
+      note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
+    };
   }
 
   /**
@@ -608,15 +636,15 @@ export class MilestoneService {
         'overrides must specify at least one of raw_metrics, derived_metrics, categories, constraints, add_constraints or remove_metrics',
       );
     }
-    if (this.activeRuns.size > 0) {
-      fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before staging metric changes', {
-        run_ids: [...this.activeRuns.keys()],
-      });
-    }
-
     const context = await this.context(agent);
     const index = context.journal.index();
     if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+    const pendingRunIds = this.activeRunIdsFor(context.git.root);
+    if (pendingRunIds.length > 0) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before staging metric changes', {
+        run_ids: pendingRunIds,
+      });
+    }
     if (index.baseline.baseline_id !== expected) {
       fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before staging metrics', {
         expected_baseline_id: expected,
@@ -740,11 +768,58 @@ export class MilestoneService {
       verified_runs_before: classification.verifiedEligibleCount,
     };
 
-    await writeFileAtomic(this.fs, path.join(context.dir, 'schema.json'), `${JSON.stringify(next, null, 2)}\n`);
-    const locked = await this.relockBaseline(
-      { expectedBaselineId: expected, reason },
-      { agent, actor, callId, signal, governanceOverride: governance },
-    );
+    // Persist and lock inside one critical section: another writer must not slip
+    // a schema edit between our write and the baseline that adopts it.
+    const locked = await this.withRepoLock(context.git.root, async () => {
+      const current = await this.context(agent);
+      const currentIndex = current.journal.index();
+      if (!currentIndex.project || !currentIndex.baseline) {
+        fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+      }
+      const activeRunIds = this.activeRunIdsFor(current.git.root);
+      if (activeRunIds.length > 0) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before staging metric changes', {
+          run_ids: activeRunIds,
+        });
+      }
+      if (currentIndex.baseline.baseline_id !== expected) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before staging metrics', {
+          expected_baseline_id: expected,
+          active_baseline_id: currentIndex.baseline.baseline_id,
+        });
+      }
+      const onDisk = await this.readSchema(current.dir);
+      const preparedHash = schemaHash(schema);
+      const diskHash = schemaHash(onDisk);
+      if (diskHash !== preparedHash) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'schema.json changed while this metric change was being prepared; inspect it and retry', {
+          prepared_schema_hash: preparedHash,
+          disk_schema_hash: diskHash,
+        });
+      }
+      // The tier can only escalate while we waited (more VERIFIED history, or a
+      // protected file changed). Fail closed rather than stage unapproved.
+      if (actor === 'agent' && approval !== 'user-approved') {
+        const escalated = classifyStageGovernance({
+          index: currentIndex,
+          changedMetrics,
+          changedConstraints,
+          protectedChanged: currentEnv.hash !== currentIndex.baseline.eval_env_hash,
+        });
+        if (escalated.requiresApproval) {
+          fail(
+            ErrorCode.APPROVAL_REQUIRED,
+            'The governance tier escalated while this change was being prepared; retry so the human can review it',
+            { tier: escalated.tier, verified_runs: escalated.verifiedEligibleCount },
+          );
+        }
+      }
+      await writeFileAtomic(this.fs, path.join(current.dir, 'schema.json'), `${JSON.stringify(next, null, 2)}\n`);
+      return this.relockBaselineLocked(
+        { expectedBaselineId: expected, reason },
+        { agent, actor, callId, signal, governanceOverride: governance },
+      );
+    });
     return {
       ...locked,
       changed_metrics: locked.changed_metrics.length > 0 ? locked.changed_metrics : changedMetrics,
@@ -861,7 +936,7 @@ export class MilestoneService {
       this.activeRuns.delete(runId);
     });
 
-    this.activeRuns.set(runId, { promise, startedAt });
+    this.activeRuns.set(runId, { promise, startedAt, repoRoot: path.resolve(outerContext.git.root) });
 
     if (shouldWait) {
       const record = await promise;
@@ -1486,8 +1561,9 @@ export class MilestoneService {
 
   evaluateConstraints(schema, rawValues, derivedValues) {
     const lookup = (name) => (Object.hasOwn(rawValues, name) ? rawValues[name] : derivedValues[name]);
+    const plannedConstraints = compiledConstraintsOf(schema);
     const results = schema.constraints.map((constraint) => {
-      const compiled = constraint.__compiled ?? (constraint.__compiled = compileExpression(constraint.expr));
+      const compiled = plannedConstraints.get(constraint.id) ?? compileExpression(constraint.expr);
       const value = evaluateExpression(compiled, lookup);
       const passed = value === null ? null : Boolean(value);
       return {
@@ -1670,9 +1746,10 @@ function constraintsFor(finalized, schema, allValuesMap, recomputed) {
   }
   const recomputedSet = new Set(recomputed);
   const byId = new Map(baseResults.map((entry) => [entry.id, entry]));
+  const plannedConstraints = compiledConstraintsOf(schema);
   let touched = false;
   for (const constraint of schema.constraints) {
-    const compiled = constraint.__compiled ?? (constraint.__compiled = compileExpression(constraint.expr));
+    const compiled = plannedConstraints.get(constraint.id) ?? compileExpression(constraint.expr);
     if (!compiled.deps.some((dep) => recomputedSet.has(dep))) continue;
     touched = true;
     const value = evaluateExpression(compiled, (name) => allValuesMap[name]);
@@ -1696,6 +1773,36 @@ function constraintsFor(finalized, schema, allValuesMap, recomputed) {
     passed: results.every((entry) => entry.severity !== 'hard' || entry.passed === true),
     failed: results.filter((entry) => entry.passed !== true).map((entry) => entry.id),
   };
+}
+
+/**
+ * Compiled constraints keyed by id, taken from the validation plan. Evaluating a
+ * record must never write a compile cache back onto the schema object, because
+ * `schema_hash` has to stay a function of the file's own content.
+ *
+ * @param {Record<string, any> | null | undefined} schema
+ * @returns {Map<string, ReturnType<typeof compileExpression>>}
+ */
+function compiledConstraintsOf(schema) {
+  const planned = schema?.__plan?.constraintSpecs ?? [];
+  return new Map(planned.map((entry) => [entry.id, entry.compiled]));
+}
+
+/**
+ * Validate and normalize a baseline-lock request. Kept pure so the locking
+ * wrapper can report argument errors before it resolves a working directory.
+ *
+ * @param {{ expectedBaselineId?: unknown, reason?: unknown } | null | undefined} args
+ * @returns {{ expected: string, reason: string }}
+ */
+function relockRequest(args) {
+  const expected = typeof args?.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
+  const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
+  if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
+  if (reason.length < 8 || reason.length > 2000) {
+    fail(ErrorCode.INVALID_ARGUMENT, 'reason must explain the baseline change in 8-2000 characters');
+  }
+  return { expected, reason };
 }
 
 function allValues(record) {
@@ -1742,6 +1849,7 @@ function normalizeObjectives(objectives, catalog) {
  *   index: ReturnType<Journal['index']>,
  *   changedMetrics: { name: string, change: 'added' | 'modified' | 'removed' }[],
  *   changedConstraints: { id: string, change: 'added' | 'modified' | 'removed' }[],
+ *   protectedChanged?: boolean,
  * }} input
  */
 export function classifyStageGovernance({ index, changedMetrics, changedConstraints, protectedChanged = false }) {

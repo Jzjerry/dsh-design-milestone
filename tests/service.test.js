@@ -817,3 +817,131 @@ test('dirtying the working tree after a background run starts does not taint the
   assert.equal(settled.status, 'succeeded');
   assert.equal(settled.record.trust_level, 'VERIFIED');
 });
+
+test('a record keeps the schema hash it was measured under when history is read', async () => {
+  const { repo, service } = await setup();
+  await initWithTemplate(repo, service);
+  const run = await service.runEval(
+    { hypothesis: 'Record a schema hash while one hard constraint evaluates' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  const state = await service.projectState(AGENT);
+  assert.equal(run.record.schema_hash, state.index.baseline.schema_hash);
+
+  // Reading re-evaluates constraints against the current schema; that must not
+  // cache anything on the schema object and drift the hash.
+  await service.getRun({ runId: run.run_id }, { agent: AGENT });
+  await service.panelSnapshot({ agent: AGENT });
+  const afterReads = await service.projectState(AGENT);
+  assert.equal(afterReads.index.baseline.schema_hash, run.record.schema_hash);
+});
+
+test('staging refuses a schema edit that landed while its approval was pending', async () => {
+  const repo = await makeRepo();
+  let releaseApproval;
+  let approvalStarted;
+  const gate = new Promise((resolve) => { releaseApproval = resolve; });
+  const requested = new Promise((resolve) => { approvalStarted = resolve; });
+  const service = new MilestoneService({
+    fs,
+    exec: makeExec(),
+    config: { milestoneDir: '.dsh/milestone' },
+    logger: silentLogger,
+    resolveWorkingDirectory: async () => repo.root,
+    confirmGovernance: async () => {
+      approvalStarted();
+      await gate;
+      return { approved: true };
+    },
+  });
+  const init = await initWithTemplate(repo, service);
+  await service.runEval(
+    { hypothesis: 'Establish verified history so redefining a metric needs approval' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+
+  const staging = service.stageMetrics(
+    {
+      expectedBaselineId: init.baseline_id,
+      reason: 'Flip an existing objective direction, which the human must approve',
+      overrides: { raw_metrics: { total_loc: { goal: 'maximize' } } },
+    },
+    { agent: AGENT, actor: 'agent' },
+  );
+  await Promise.race([
+    requested,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('approval was never requested')), 5000)),
+  ]);
+
+  const schemaPath = path.join(repo.root, '.dsh/milestone/schema.json');
+  const concurrent = JSON.parse(await fs.readFile(schemaPath, 'utf8'));
+  concurrent.project = 'Concurrent edit';
+  await fs.writeFile(schemaPath, `${JSON.stringify(concurrent, null, 2)}\n`);
+  releaseApproval();
+
+  await assert.rejects(staging, /changed while this metric change was being prepared/);
+  // The concurrent writer's file is left alone rather than clobbered by staging.
+  assert.equal(JSON.parse(await fs.readFile(schemaPath, 'utf8')).project, 'Concurrent edit');
+});
+
+test('an active evaluation only blocks rule changes inside its own repository', async () => {
+  const repoA = await makeRepo();
+  const repoB = await makeRepo();
+  const service = new MilestoneService({
+    fs,
+    exec: makeExec(),
+    config: { milestoneDir: '.dsh/milestone' },
+    logger: silentLogger,
+    resolveWorkingDirectory: async (agent) => (agent?.id === 'repo_b' ? repoB.root : repoA.root),
+  });
+  const agentB = { id: 'repo_b' };
+  await initWithTemplate(repoA, service);
+  await repoA.write('scripts/milestone/eval.mjs', [
+    "import fs from 'node:fs';",
+    "import { setTimeout as delay } from 'node:timers/promises';",
+    'await delay(900);',
+    "fs.mkdirSync('.dsh/milestone/eval-out', { recursive: true });",
+    "fs.writeFileSync('.dsh/milestone/eval-out/code-stats.json', JSON.stringify({ total_loc: 20, code_files: 2, max_file_loc: 10, test_pass_rate: 1 }));",
+  ].join('\n'));
+  await repoA.git('add', '-A');
+  await repoA.git('commit', '-m', 'slow evaluator for repo A');
+  const stateA = await service.projectState(AGENT);
+  await service.relockBaseline(
+    { expectedBaselineId: stateA.index.baseline.baseline_id, reason: 'Lock the slow evaluator script' },
+    { agent: AGENT },
+  );
+
+  const started = await service.runEval(
+    { hypothesis: 'Background run that outlives the next staging call', background: true },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(started.status, 'running');
+
+  const activeA = await service.projectState(AGENT);
+  await assert.rejects(
+    () => service.stageMetrics(
+      {
+        expectedBaselineId: activeA.index.baseline.baseline_id,
+        reason: 'Stage while this repository still evaluates',
+        overrides: { raw_metrics: { extra_files: { label: 'Extra files', unit: 'files', goal: 'none', extractor: { source_file: 'code-stats.json', type: 'jsonpath', path: '$.code_files', dtype: 'int' } } } },
+      },
+      { agent: AGENT },
+    ),
+    /Wait for active evaluations/,
+  );
+
+  // Repository B is untouched by repository A's in-flight run.
+  const initB = await service.initProject({ preset: 'code_stats' }, { agent: agentB });
+  const stagedB = await service.stageMetrics(
+    {
+      expectedBaselineId: initB.baseline_id,
+      reason: 'Calibrate repository B defaults mid-bootstrap',
+      overrides: { raw_metrics: { code_files: { goal: 'minimize' } } },
+    },
+    { agent: agentB },
+  );
+  assert.equal(stagedB.approval, 'autonomous');
+
+  const settled = await waitForRun(service, started.run_id);
+  assert.equal(settled.status, 'succeeded');
+});

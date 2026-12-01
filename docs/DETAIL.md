@@ -34,7 +34,10 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
     rejection without altering `schema.json`.
   Each staged change opens a new baseline epoch (`metric_hashes`); superseded
   definitions are excluded from the active Pareto frontier (`OUTDATED_DEFINITION`)
-  and separated on charts so incomparable measurements are never mixed.
+  and separated on charts so incomparable measurements are never mixed. The
+  schema write and the baseline lock happen in one per-repository critical
+  section, and a request whose on-disk schema or governance tier changed while
+  it was pending is refused before anything is written.
 - `milestone_run_eval` synchronously pins the working tree to a commit under a
   per-repository lock before returning `run_id`, then runs the pipeline in an
   isolated `git worktree` (or self-contained sandbox clone), extracts raw metrics
