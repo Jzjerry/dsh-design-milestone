@@ -38,6 +38,12 @@ When iterating with a Coding Agent over dozens of rounds, a common frustration q
 - ⚡ **GPU Kernel Tuning — Kernel performance across Agent turns**: Benchmark a CUDA or Triton kernel after each optimization turn, watching latency drop and throughput (TFLOPS) climb while a hard constraint protects numerical accuracy (e.g. `max_abs_error <= 1e-3`).
 - 🔬 **IC / FPGA Hardware Design — Chip metrics vs. cumulative Token spend**: Track maximum clock frequency ($F_{\text{max}}$), LUT area, and power along the cumulative token axis and Pareto frontier—making PPA trade-offs and the real engineering ROI of your token budget immediately visible.
 
+### Example: TileLang kernel optimization replay
+
+![TileLang replay: dequantized matrix multiplication throughput versus cumulative token use on an RTX 3080](./imgs/tilelang-dequant-matmul.gif)
+
+Exported from Milestone, the animation shows throughput for a 4096³ FP16 × INT4 dequantized matrix multiplication on an RTX 3080 across commits, with cumulative token use on the horizontal axis.
+
 ## Installation
 
 ### Prerequisites
