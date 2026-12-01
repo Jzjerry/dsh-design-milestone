@@ -251,9 +251,16 @@ export class MilestoneService {
       overrides: args.overrides ?? {},
     });
 
+    const skippedTemplates = [];
     if (args.installTemplates !== false && definition.templates) {
       for (const [destination, source] of Object.entries(definition.templates)) {
         const target = resolveInside(context.git.root, destination);
+        // Never clobber an evaluation script the repository already has.
+        const exists = await this.fs.stat(target).then(() => true).catch(() => false);
+        if (exists) {
+          skippedTemplates.push(destination);
+          continue;
+        }
         const content = await this.fs.readFile(path.join(presetDir, source), 'utf8');
         await this.fs.mkdir(path.dirname(target), { recursive: true });
         await writeFileAtomic(this.fs, target, content);
@@ -280,6 +287,8 @@ export class MilestoneService {
       eval_env_hash: env.hash,
       commit: head,
       protected_files: schema.eval_pipeline.protected_files,
+      metric_hashes: metricSignatures(schema),
+      changed_metrics: [],
       reason: 'initial baseline',
     });
     this.cacheMatcher(agent, context.git.root, schema);
@@ -300,6 +309,7 @@ export class MilestoneService {
         categoryLabel: metric.categoryLabel,
       })),
       protected_files: schema.eval_pipeline.protected_files,
+      skipped_templates: skippedTemplates,
       template_warning: args.installTemplates === false ? undefined : this.templateWarning(schema),
     };
   }
@@ -344,6 +354,11 @@ export class MilestoneService {
 
     const baselineId = `bl_${randomUUID().slice(0, 8)}`;
     const head = await this.headOrNull(context.git);
+    const metricHashes = metricSignatures(schema);
+    // A legacy baseline stored no per-metric signatures, so it cannot claim a diff.
+    const changedMetrics = index.baseline.metric_hashes
+      ? diffMetrics(index.baseline.metric_hashes, metricHashes)
+      : [];
     await context.journal.append('baseline.locked', {
       baseline_id: baselineId,
       previous_baseline_id: index.baseline.baseline_id,
@@ -351,6 +366,8 @@ export class MilestoneService {
       eval_env_hash: env.hash,
       commit: head,
       protected_files: schema.eval_pipeline.protected_files,
+      metric_hashes: metricHashes,
+      changed_metrics: changedMetrics,
       reason,
     });
     this.cacheMatcher(agent, context.git.root, schema);
@@ -377,10 +394,65 @@ export class MilestoneService {
       schema_hash: schemaHash(schema),
       commit: head,
       protected_files: schema.eval_pipeline.protected_files,
+      changed_metrics: changedMetrics,
+      metric_hashes: metricHashes,
       uncommitted_protected_files: uncommitted,
       published,
       publish_warning: publishWarning,
       note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
+    };
+  }
+
+  /**
+   * Apply reviewed metric additions or replacements, then lock them as a new
+   * baseline. The change is staged: earlier records keep the definition they
+   * were measured under, so the chart can separate the two segments.
+   *
+   * @param {{ expectedBaselineId: string, reason: string, overrides: Record<string, any> }} args
+   * @param {{ agent: unknown }} options
+   */
+  async stageMetrics(args, { agent }) {
+    const expected = typeof args.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    const overrides = args.overrides && typeof args.overrides === 'object' ? args.overrides : {};
+    const supported = ['raw_metrics', 'derived_metrics', 'categories'];
+    if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
+    if (reason.length < 8 || reason.length > 2000) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'reason must explain the metric change in 8-2000 characters');
+    }
+    if (!supported.some((kind) => overrides[kind] && typeof overrides[kind] === 'object')) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'overrides must add or replace at least one raw_metric, derived_metric or category');
+    }
+
+    const context = await this.context(agent);
+    const index = context.journal.index();
+    if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+    if (index.baseline.baseline_id !== expected) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before staging metrics', {
+        expected_baseline_id: expected,
+        active_baseline_id: index.baseline.baseline_id,
+      });
+    }
+
+    const schema = await this.readSchema(context.dir);
+    const next = validateSchema({
+      ...schema,
+      raw_metrics: { ...schema.raw_metrics, ...(overrides.raw_metrics ?? {}) },
+      derived_metrics: { ...schema.derived_metrics, ...(overrides.derived_metrics ?? {}) },
+      ...(overrides.categories ? { categories: { ...(schema.categories ?? {}), ...overrides.categories } } : {}),
+    });
+    const changed = diffMetrics(metricSignatures(schema), metricSignatures(next));
+    if (changed.length === 0) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The requested metrics are identical to the current definitions');
+    }
+
+    await writeFileAtomic(this.fs, path.join(context.dir, 'schema.json'), `${JSON.stringify(next, null, 2)}\n`);
+    const locked = await this.relockBaseline({ expectedBaselineId: expected, reason }, { agent });
+    return {
+      ...locked,
+      changed_metrics: locked.changed_metrics.length > 0 ? locked.changed_metrics : changed,
+      staged: true,
+      note: 'Earlier records keep the definition they were measured under; only later evaluations use the new definition.',
     };
   }
 
@@ -683,6 +755,11 @@ export class MilestoneService {
       total: index.records.size,
       returned: Math.min(limit, records.length),
       records: records.slice(-limit),
+      metric_epochs: (index.baselines ?? []).map((entry) => ({
+        baseline_id: entry.baseline_id,
+        changed_metrics: entry.changed_metrics ?? [],
+        reason: entry.reason ?? null,
+      })),
       warnings: journal.warnings,
     };
   }
@@ -753,6 +830,16 @@ export class MilestoneService {
       head: await this.headOrNull(git),
       metrics: Object.values(metricCatalog(schema)),
       protected_files: schema.eval_pipeline.protected_files,
+      // One entry per locked baseline: the chart separates metric definitions
+      // that are not comparable instead of joining them into one line.
+      metric_epochs: (index.baselines ?? []).map((entry) => ({
+        baseline_id: entry.baseline_id,
+        previous_baseline_id: entry.previous_baseline_id ?? null,
+        locked_at: entry.lockedAt ?? null,
+        reason: entry.reason ?? null,
+        metric_hashes: entry.metric_hashes ?? null,
+        changed_metrics: entry.changed_metrics ?? [],
+      })),
       records,
       scope,
       sessions,
@@ -1200,6 +1287,43 @@ function normalizeObjectives(objectives, catalog) {
     }
     return { metric: metric.name, goal, label: metric.label, unit: metric.unit };
   });
+}
+
+/**
+ * Comparable signature of one metric definition. The compiled cache holds
+ * functions, so it is stripped before hashing.
+ *
+ * @param {Record<string, any>} schema
+ * @returns {Record<string, string>}
+ */
+export function metricSignatures(schema) {
+  const signature = (kind, metric) => {
+    const { __compiled: _ignored, ...rest } = metric ?? {};
+    return sha256(canonicalJson({ kind, ...rest }));
+  };
+  const map = {};
+  for (const [name, metric] of Object.entries(schema?.raw_metrics ?? {})) map[name] = signature('raw', metric);
+  for (const [name, metric] of Object.entries(schema?.derived_metrics ?? {})) map[name] = signature('derived', metric);
+  return map;
+}
+
+/**
+ * Metrics whose definition differs between two signature maps.
+ *
+ * @param {Record<string, string> | undefined} before
+ * @param {Record<string, string>} after
+ */
+export function diffMetrics(before, after) {
+  const changes = [];
+  for (const [name, hash] of Object.entries(after ?? {})) {
+    const previous = before?.[name];
+    if (!previous) changes.push({ name, change: 'added', before: null, after: hash });
+    else if (previous !== hash) changes.push({ name, change: 'modified', before: previous, after: hash });
+  }
+  for (const [name, hash] of Object.entries(before ?? {})) {
+    if (!(name in (after ?? {}))) changes.push({ name, change: 'removed', before: hash, after: null });
+  }
+  return changes.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**

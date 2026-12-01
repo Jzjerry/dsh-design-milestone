@@ -121,6 +121,7 @@ export class Journal {
    * @returns {{
    *   project: null | Record<string, any>,
    *   baseline: null | Record<string, any>,
+   *   baselines: Record<string, any>[],
    *   records: Map<string, Record<string, any>>,
    *   annotations: Map<string, Record<string, any>[]>,
    *   runs: Map<string, Record<string, any>>,
@@ -136,6 +137,8 @@ export class Journal {
     const runs = new Map();
     let project = null;
     let baseline = null;
+    /** @type {Record<string, any>[]} */
+    const baselines = [];
 
     for (const event of this.events) {
       const payload = event.payload ?? {};
@@ -145,6 +148,7 @@ export class Journal {
           break;
         case 'baseline.locked':
           baseline = { ...payload, lockedAt: event.occurred_at };
+          baselines.push(baseline);
           break;
         case 'run.started':
           runs.set(payload.run_id, { ...payload, status: 'running' });
@@ -176,7 +180,7 @@ export class Journal {
           break;
       }
     }
-    return { project, baseline, records, annotations, runs, warnings: [...this.warnings] };
+    return { project, baseline, baselines, records, annotations, runs, warnings: [...this.warnings] };
   }
 
   /**

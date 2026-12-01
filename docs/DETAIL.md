@@ -18,6 +18,10 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
   schema or protected evaluation files as a new baseline. It preserves the full
   journal, publishes it to Git notes immediately, and never changes an existing
   record's trust level.
+- `milestone_stage_metrics` adds or replaces metric definitions after
+  initialisation. Each change opens a new baseline, so the chart draws a
+  definition boundary and tints the superseded segment instead of joining two
+  incomparable measurements into one trend.
 - `milestone_run_eval` pins the working tree to a commit, runs the pipeline in a
   detached `git worktree`, extracts raw metrics with regex, JSONPath or CSV
   extractors, evaluates derived formulas and hard constraints, and stores a
@@ -41,7 +45,10 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
 
 ## Usage
 
-1. Ask the Agent to initialise the project with a preset.
+1. Ask the Agent to initialise the project with a preset. A new Session in an
+   uninitialised Git repository installs the default `code_stats` preset
+   automatically (`autoInit`, `autoInitPreset`); an existing evaluation script is
+   never overwritten.
 2. Commit the generated evaluation script (a worktree contains only tracked
    files).
 3. After each change, the Agent calls `milestone_run_eval` with its hypothesis
@@ -57,6 +64,15 @@ reviews and edits the schema or protected files. The Agent then calls
 Commit any protected paths listed in the result, then run a new evaluation.
 There is no need to delete `.dsh/milestone` or `refs/notes/milestone`, and the
 old TAINTED record remains evidence of the old, broken extractor.
+
+### Adding or redefining a metric
+
+`milestone_stage_metrics` takes `raw_metrics`, `derived_metrics` or `categories`
+and a review reason. The previous baseline is closed, a new one is locked, and
+every earlier record keeps the definition it was measured under. The trend chart
+splits at that point: the boundary is labelled *definition change*, the older
+segment is tinted down, and selecting an older point reports *earlier
+definition* so its value is never read as a delta against the current rule.
 
 ## Reading the side panel
 

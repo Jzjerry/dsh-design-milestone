@@ -55,6 +55,25 @@ export function comparableDelta(records, selected, key) {
   return Number.isFinite(delta) ? {delta, record:prior} : null;
 }
 
+// A metric is only comparable within one definition. Each locked baseline
+// carries per-metric signatures, so a changed extractor starts a new segment
+// instead of joining two different measurements into one trend.
+export function metricEpochs(points, epochs, metric) {
+  const keyOf = (baselineId) => {
+    const epoch = (epochs ?? []).find((entry) => entry.baseline_id === baselineId);
+    const signature = epoch?.metric_hashes?.[metric];
+    // The signature alone identifies the definition: a baseline that left this
+    // metric untouched must not split its series. Missing definitions fall back
+    // to the baseline id so they are never merged silently.
+    return signature ? `s:${signature}` : `b:${baselineId ?? 'none'}`;
+  };
+  const keys = points.map(({ record }) => keyOf(record.baseline_id));
+  const boundaries = [];
+  for (let i = 1; i < keys.length; i++) if (keys[i] !== keys[i - 1]) boundaries.push(i);
+  const current = keys.length ? keys[keys.length - 1] : null;
+  return { keys, boundaries, current, stale: keys.map((key) => key !== current) };
+}
+
 export function cueDuration(previous, cue, motion, reduced) {
   return Number.isFinite(cue) && cue > previous && !reduced ? ({ light: 240, vivid: 420 }[motion] || 0) : 0;
 }

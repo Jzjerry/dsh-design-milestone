@@ -95,6 +95,42 @@ export function createToolDefinitions(service, meta) {
       },
     },
     {
+      name: 'milestone_stage_metrics',
+      description:
+        'Add or replace metric definitions after the project is initialised. The change is staged as a new baseline: earlier records keep the definition they were measured under, so their values stay comparable only within their own segment. Use it when a report format changes or a new measurement is needed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          expected_baseline_id: {
+            type: 'string',
+            description: 'The currently active baseline id. The call refuses to proceed if another baseline was locked meanwhile.',
+          },
+          overrides: {
+            type: 'object',
+            description:
+              'Metric definitions to add or replace: raw_metrics, derived_metrics and categories. An existing metric is replaced whole, so a modification must repeat its label, unit, goal and extractor.',
+            additionalProperties: true,
+          },
+          reason: {
+            type: 'string',
+            description: 'Why the metric definition changed, such as a corrected report column or a new measurement.',
+          },
+        },
+        required: ['expected_baseline_id', 'overrides', 'reason'],
+      },
+      output: { schema: OUTPUT_SCHEMA, render: (_args, value) => textBlocks(renderStage(value)) },
+      async execute(args, exec) {
+        return service.stageMetrics(
+          {
+            expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
+            overrides: isObject(args.overrides) ? args.overrides : {},
+            reason: stringArg(args.reason, 'reason'),
+          },
+          { agent: exec.agent },
+        );
+      },
+    },
+    {
       name: 'milestone_run_eval',
       description:
         'Pin the working tree to a commit, run the hosted evaluation in an isolated snapshot, extract metrics deterministically and store one record. Takes no metric values: numbers come only from the artefacts.',
@@ -249,7 +285,8 @@ This repository tracks version metrics with Milestone.
 3. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
 4. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
 5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
-6. Use milestone_relock_baseline only after an explicit human request to adopt reviewed evaluation-rule changes. It never legitimizes an existing TAINTED record.`;
+6. Use milestone_relock_baseline only after an explicit human request to adopt reviewed evaluation-rule changes. It never legitimizes an existing TAINTED record.
+7. Use milestone_stage_metrics when a measurement itself must be added or redefined. Staged records are not comparable with earlier ones; report the definition boundary instead of drawing a trend across it.`;
 
 function renderInit(value) {
   const metrics = (value.metrics ?? [])
@@ -275,6 +312,20 @@ function renderRelock(value) {
       : 'No uncommitted protected-file changes.',
     value.published ? 'Updated Git notes with the full journal.' : 'Git notes were not updated.',
     value.publish_warning,
+    value.note,
+  ].filter(Boolean).join('\n');
+}
+
+function renderStage(value) {
+  const changed = (value.changed_metrics ?? [])
+    .map((entry) => `${entry.name} (${entry.change})`)
+    .join(', ');
+  return [
+    `Metrics staged under baseline ${value.baseline_id} (was ${value.previous_baseline_id}).`,
+    changed ? `definitions: ${changed}` : 'no definition change was recorded',
+    value.uncommitted_protected_files?.length
+      ? `Commit these protected changes before the next isolated evaluation: ${value.uncommitted_protected_files.join(', ')}`
+      : 'No uncommitted protected-file changes.',
     value.note,
   ].filter(Boolean).join('\n');
 }

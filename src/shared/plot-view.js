@@ -1,5 +1,5 @@
 import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
-import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
+import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, metricEpochs, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
 import { commitViewport, viewportGestures } from './plot-viewport.js';
@@ -103,6 +103,11 @@ export function createPlot(React, ChartJS) {
     const history = links.length ? [links[0].from, ...links.map((link) => link.to)] : points.map((_, i) => i);
     const latestIndex = history.length ? history[history.length - 1] : -1;
     const columns = byCommit ? commitColumns(points) : null;
+    // Segment the series by metric definition: values measured under two
+    // different extractors are not one comparable trend.
+    const epochState = yMeta ? metricEpochs(points, data.metric_epochs, yMeta.key) : null;
+    const selectedEpochStale = Boolean(selectedPoint && epochState)
+      && epochState.stale[points.indexOf(selectedPoint)];
     const xLogOk = (isScatter || activeX !== COMMIT_KEY) && xMeta?.source !== 'time' && logApplicable(points.map(({ x }) => x));
     const yLogOk = yMeta?.source !== 'time' && logApplicable(points.map(({ y }) => y));
     const xLog = xScale === 'log' && xLogOk;
@@ -127,7 +132,8 @@ export function createPlot(React, ChartJS) {
     const goalGlyph = (goal) => goal === 'minimize' ? t('plot.lower') : goal === 'maximize' ? t('plot.higher') : '';
 
     const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions,
-      points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed]),
+      points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed, record.baseline_id]),
+      epochState?.keys,
     ]);
     const chartRef = React.useRef(null);
     const markRef = React.useRef(null);
@@ -152,7 +158,13 @@ export function createPlot(React, ChartJS) {
       const fade = (i) => (skin === 'lab' ? 0.3 + 0.7 * (age.get(i) ?? 1) : 1);
       const baseColor = (i) => colorSessions ? sessionSwatch(points[i].record.session_id)
         : kind[i] === 'fail' ? pal.bad : kind[i] === 'best' ? (skin === 'native' ? pal.accent : pal.accent2) : pal.point;
-      const stroke = points.map((_, i) => withAlpha(baseColor(i), fade(i) * (kind[i] === 'plain' && isScatter && skin === 'native' ? 0.6 : 1)));
+      // A superseded definition is tinted down, never recoloured into the
+      // current segment's identity.
+      const staleEpoch = epochState?.stale ?? points.map(() => false);
+      const stroke = points.map((_, i) => {
+        const alpha = fade(i) * (staleEpoch[i] ? 0.45 : 1) * (kind[i] === 'plain' && isScatter && skin === 'native' ? 0.6 : 1);
+        return withAlpha(staleEpoch[i] ? pal.muted : baseColor(i), alpha);
+      });
       const radius = (i) => (kind[i] === 'best' ? 3.8 : i === latestIndex ? 3.8 : kind[i] === 'fail' ? 4 : skin === 'paper' ? 2.8 : 2.6);
       const datasets = [{
         data: points.map(({ x, y, record }, i) => ({ x: columns ? columns.positions[i] : x, y, record })),
@@ -223,6 +235,8 @@ export function createPlot(React, ChartJS) {
             msOverlay: {
               skin, pal, mode: isScatter ? 'scatter' : 'line', path: pathOrder, showPath, step: historyX && showBest,
               best: best.series, bestIndex: isScatter ? -1 : best.best, frontier, corner, tail, latest: latestIndex, selected: -1,
+              epochBreaks: epochState?.boundaries ?? [],
+              epochLabel: t('plot.epochChange'),
               cornerText: corner ? t(skin === 'lab' ? 'plot.idealLab' : 'plot.ideal') : '',
               labels: {
                 best: !isScatter && bestReading ? `${tag[0]}${formatValue(bestReading.y)}` : '',
@@ -366,8 +380,9 @@ export function createPlot(React, ChartJS) {
       h('div', { className: 'ms-read-main' },
         isScatter && meter(2, xMeta, readX, dX, goalX),
         meter(1, yMeta, readY, dY, goalY)),
-      (sub.length > 0 || issues.length > 0) && h('div', { className: 'ms-read-sub' }, ...sub,
-        ...issues.map((issue) => h('span', { key: issue, className: 'ms-chip', 'data-tone': 'bad' }, issue))));
+      (sub.length > 0 || issues.length > 0 || selectedEpochStale) && h('div', { className: 'ms-read-sub' }, ...sub,
+        ...issues.map((issue) => h('span', { key: issue, className: 'ms-chip', 'data-tone': 'bad' }, issue)),
+        selectedEpochStale && h('span', { key: 'epoch', className: 'ms-chip', 'data-tone': 'warn', title: t('plot.epochHint') }, t('plot.epochOlder'))));
 
     // ── Tier 2 · selection note ───────────────────────────────────────────
     const flags = selected ? [

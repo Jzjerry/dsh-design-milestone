@@ -6,3 +6,5 @@
         maxOutputBytes: 262144
         maxArtifactBytes: 2097152
         protectFiles: true
+        autoInit: true
+        autoInitPreset: code_stats

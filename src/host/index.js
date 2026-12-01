@@ -21,6 +21,8 @@ const DEFAULTS = {
   maxOutputBytes: 262_144,
   maxArtifactBytes: 2 * 1024 * 1024,
   protectFiles: true,
+  autoInit: true,
+  autoInitPreset: 'code_stats',
 };
 
 /**
@@ -111,10 +113,26 @@ export function apply(ctx, config = {}) {
   }
 
   // Warm the protection matcher as soon as an Agent exists, so a write attempt
-  // before the first tool call is already covered. Deliberately not awaited:
-  // agent creation must never wait on a Git round-trip.
+  // before the first tool call is already covered. When the repository is a Git
+  // checkout with no Milestone schema yet, the default preset is installed so a
+  // new workspace starts with usable metrics instead of an empty panel.
+  // Deliberately not awaited: agent creation must never wait on a Git round-trip.
   ctx.on('agent/created', ({ agent }) => {
-    void service.projectState(agent).catch(() => {
+    void (async () => {
+      const state = await service.projectState(agent).catch(() => null);
+      if (!state) return;
+      if (state.index.project) return;
+      if (settings.autoInit === false) return;
+      const preset = typeof settings.autoInitPreset === 'string' && settings.autoInitPreset.trim()
+        ? settings.autoInitPreset.trim()
+        : 'code_stats';
+      try {
+        const initialised = await service.initProject({ preset }, { agent });
+        ctx.logger?.info?.(`[milestone] initialised '${preset}' automatically (baseline ${initialised.baseline_id})`);
+      } catch (error) {
+        ctx.logger?.warn?.(`[milestone] automatic initialisation failed: ${error?.message ?? error}`);
+      }
+    })().catch(() => {
       // A Session outside a Git repository simply has no Milestone state.
     });
     return undefined;

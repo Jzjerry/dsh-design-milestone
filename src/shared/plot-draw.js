@@ -257,6 +257,32 @@ export const overlayPlugin = {
       ctx.restore();
     }
 
+    // Definition boundaries: a metric measured under two extractors must not
+    // read as one continuous series.
+    for (const cut of cfg.epochBreaks ?? []) {
+      const before = pts[cut - 1], after = pts[cut];
+      if (!before || !after || before.skip || after.skip) continue;
+      const x = (before.x + after.x) / 2;
+      if (!Number.isFinite(x) || x < area.left || x > area.right) continue;
+      ctx.save();
+      style(ctx, skin === 'lab'
+        ? { color: pal.accent2, width: 1, alpha: 0.75, dash: [4, 3], glow: pal.glow }
+        : skin === 'paper'
+          ? { color: pal.bad, width: 1.2, alpha: 0.7, dash: [4, 3] }
+          : { color: pal.muted, width: 1, alpha: 0.7, dash: [3, 3] });
+      ctx.beginPath();
+      ctx.moveTo(x, area.top);
+      ctx.lineTo(x, area.bottom);
+      ctx.stroke();
+      if (cfg.epochLabel) {
+        ctx.font = skin === 'paper' ? `11px ${pal.hand}` : `9px ${skin === 'lab' ? pal.mono : pal.font}`;
+        style(ctx, { color: skin === 'paper' ? pal.bad : pal.muted, alpha: 0.9 });
+        const width = ctx.measureText(cfg.epochLabel).width;
+        ctx.fillText(cfg.epochLabel, Math.min(x + 3, area.right - width), area.top + 10);
+      }
+      ctx.restore();
+    }
+
     const p = at(cfg.selected);
     if (!p) return;
     ctx.save();

@@ -177,6 +177,82 @@ test('relocking rejects stale, unchanged and active-run states without rewriting
   service.activeRuns.clear();
 });
 
+test('staging a metric starts a new segment and keeps earlier records comparable only to themselves', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  const first = await service.runEval(
+    { hypothesis: 'Baseline measurement before the new metric exists' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(first.record.trust_level, 'VERIFIED');
+
+  const staged = await service.stageMetrics(
+    {
+      expectedBaselineId: initialized.baseline_id,
+      reason: 'Add a dedicated comment-line measurement for the new report',
+      overrides: {
+        raw_metrics: {
+          comment_loc: {
+            label: 'Comment lines',
+            unit: 'lines',
+            goal: 'none',
+            category: 'code',
+            extractor: {
+              source_file: '.dsh/milestone/eval-out/code-stats.json',
+              type: 'jsonpath',
+              path: '$.total_loc',
+              dtype: 'int',
+            },
+          },
+        },
+      },
+    },
+    { agent: AGENT },
+  );
+  assert.equal(staged.staged, true);
+  assert.notEqual(staged.baseline_id, initialized.baseline_id);
+  assert.equal(staged.changed_metrics.find((entry) => entry.name === 'comment_loc').change, 'added');
+
+  const second = await service.runEval(
+    { hypothesis: 'Measure the newly staged metric definition' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(second.record.trust_level, 'VERIFIED');
+  assert.equal(second.record.baseline_id, staged.baseline_id);
+  assert.ok(Number.isFinite(second.record.values.comment_loc));
+
+  const snapshot = await service.panelSnapshot({ agent: AGENT });
+  assert.equal(snapshot.metric_epochs.length, 2);
+  const [before, after] = snapshot.metric_epochs;
+  // An unchanged metric keeps its signature, so its series is not split.
+  assert.equal(before.metric_hashes.total_loc, after.metric_hashes.total_loc);
+  assert.equal(after.changed_metrics[0].name, 'comment_loc');
+  assert.deepEqual(snapshot.records.map((record) => record.baseline_id), [initialized.baseline_id, staged.baseline_id]);
+});
+
+test('staging refuses an identical definition or a stale baseline', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  await assert.rejects(
+    () => service.stageMetrics(
+      {
+        expectedBaselineId: initialized.baseline_id,
+        reason: 'Reject an unchanged metric definition',
+        overrides: { raw_metrics: {} },
+      },
+      { agent: AGENT },
+    ),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+  await assert.rejects(
+    () => service.stageMetrics(
+      { expectedBaselineId: 'bl_stale', reason: 'Reject a stale baseline identifier', overrides: { raw_metrics: {} } },
+      { agent: AGENT },
+    ),
+    (error) => error.code === 'INVALID_ARGUMENT',
+  );
+});
+
 test('an uncommitted change outside the pinned commit taints the run', async () => {
   const { repo, service } = await setup();
   await initWithTemplate(repo, service);

@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commitColumns, comparableDelta, cueDuration, observeChartTheme, sessionColor, trajectoryLinks } from '../src/shared/chart-presentation.js';
+import { commitColumns, comparableDelta, cueDuration, metricEpochs, observeChartTheme, sessionColor, trajectoryLinks } from '../src/shared/chart-presentation.js';
+
+test('a changed definition splits the series while an unchanged metric stays whole', () => {
+  const epochs = [
+    { baseline_id: 'b1', metric_hashes: { speed: 'h1', size: 's1' } },
+    { baseline_id: 'b2', metric_hashes: { speed: 'h2', size: 's1' } },
+  ];
+  const points = [{ record: { baseline_id: 'b1' } }, { record: { baseline_id: 'b1' } }, { record: { baseline_id: 'b2' } }];
+
+  const speed = metricEpochs(points, epochs, 'speed');
+  assert.deepEqual(speed.boundaries, [2]);
+  assert.deepEqual(speed.stale, [true, true, false]);
+
+  const size = metricEpochs(points, epochs, 'size');
+  assert.deepEqual(size.boundaries, []);
+  assert.deepEqual(size.stale, [false, false, false]);
+});
+
+test('an unknown definition never merges silently into the current segment', () => {
+  const points = [{ record: { baseline_id: 'legacy' } }, { record: { baseline_id: 'b2' } }];
+  const state = metricEpochs(points, [{ baseline_id: 'b2', metric_hashes: { speed: 'h2' } }], 'speed');
+  assert.deepEqual(state.boundaries, [1]);
+  assert.deepEqual(state.stale, [true, false]);
+});
 
 test('arrows use history order, preserve hit indices and change colour across sessions', () => {
   const p = (order, session_id) => ({ order, record: { session_id } });
