@@ -304,6 +304,86 @@ export class MilestoneService {
     };
   }
 
+  /**
+   * Lock the current, human-reviewed schema and protected files as a new
+   * baseline. Existing records and baseline events stay immutable.
+   *
+   * @param {{ expectedBaselineId: string, reason: string }} args
+   * @param {{ agent: unknown }} options
+   */
+  async relockBaseline(args, { agent }) {
+    const expected = typeof args.expectedBaselineId === 'string' ? args.expectedBaselineId.trim() : '';
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    if (!expected) fail(ErrorCode.INVALID_ARGUMENT, 'expectedBaselineId is required');
+    if (reason.length < 8 || reason.length > 2000) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'reason must explain the baseline change in 8-2000 characters');
+    }
+    if (this.activeRuns.size > 0) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'Wait for active evaluations to finish before relocking the baseline', {
+        run_ids: [...this.activeRuns.keys()],
+      });
+    }
+
+    const context = await this.context(agent);
+    const index = context.journal.index();
+    if (!index.project || !index.baseline) fail(ErrorCode.NOT_INITIALIZED, 'Call milestone_init_project first');
+    if (index.baseline.baseline_id !== expected) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The active baseline changed; inspect the current project before relocking', {
+        expected_baseline_id: expected,
+        active_baseline_id: index.baseline.baseline_id,
+      });
+    }
+
+    // Deliberately read only the existing on-disk state. This operation cannot
+    // author extractor rules, constraints, metrics or pipeline commands.
+    const schema = await this.readSchema(context.dir);
+    const env = await this.environmentFingerprint(context.git.root, schema);
+    if (env.hash === index.baseline.eval_env_hash) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
+    }
+
+    const baselineId = `bl_${randomUUID().slice(0, 8)}`;
+    const head = await this.headOrNull(context.git);
+    await context.journal.append('baseline.locked', {
+      baseline_id: baselineId,
+      previous_baseline_id: index.baseline.baseline_id,
+      schema_hash: schemaHash(schema),
+      eval_env_hash: env.hash,
+      commit: head,
+      protected_files: schema.eval_pipeline.protected_files,
+      reason,
+    });
+    this.cacheMatcher(agent, context.git.root, schema);
+
+    let published = false;
+    let publishWarning;
+    if (head) {
+      published = await this.publishJournal(context, head).then(() => true).catch((error) => {
+        publishWarning = `The baseline was locked locally, but Git notes publication failed: ${error.message}`;
+        this.logger.warn(publishWarning);
+        return false;
+      });
+    }
+
+    const matcher = buildMatcher(schema.eval_pipeline.protected_files);
+    const dirty = await context.git.status();
+    const uncommitted = dirty.map((entry) => entry.path)
+      .filter((file) => isProtected(matcher, context.git.root, file) && !file.startsWith(`${this.journalDir}/`));
+    return {
+      previous_baseline_id: index.baseline.baseline_id,
+      baseline_id: baselineId,
+      previous_eval_env_hash: index.baseline.eval_env_hash,
+      eval_env_hash: env.hash,
+      schema_hash: schemaHash(schema),
+      commit: head,
+      protected_files: schema.eval_pipeline.protected_files,
+      uncommitted_protected_files: uncommitted,
+      published,
+      publish_warning: publishWarning,
+      note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
+    };
+  }
+
   templateWarning(schema) {
     const entry = schema.eval_pipeline.args[0];
     if (!entry) return undefined;

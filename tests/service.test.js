@@ -99,6 +99,84 @@ test('changing a protected file after the baseline taints later runs', async () 
   assert.ok(pareto.excluded.some((entry) => entry.reason === 'TRUST_TAINTED'));
 });
 
+test('relocking adopts a corrected extractor and preserves old records across notes hydration', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  const schemaFile = path.join(repo.root, '.dsh/milestone/schema.json');
+  const schema = JSON.parse(await fs.readFile(schemaFile, 'utf8'));
+  schema.raw_metrics.total_loc.extractor.path = '$.missing_total_loc';
+  await fs.writeFile(schemaFile, `${JSON.stringify(schema, null, 2)}\n`);
+
+  const wrong = await service.relockBaseline(
+    { expectedBaselineId: initialized.baseline_id, reason: 'Review the extractor migration for the new report schema' },
+    { agent: AGENT },
+  );
+  assert.equal(wrong.previous_baseline_id, initialized.baseline_id);
+  assert.equal(wrong.published, true);
+  const tainted = await service.runEval(
+    { hypothesis: 'Expose the report field mismatch before correcting the extractor' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(tainted.record.trust_level, 'TAINTED');
+  assert.equal(tainted.record.baseline_id, wrong.baseline_id);
+
+  schema.raw_metrics.total_loc.extractor.path = '$.total_loc';
+  await fs.writeFile(schemaFile, `${JSON.stringify(schema, null, 2)}\n`);
+  const corrected = await service.relockBaseline(
+    { expectedBaselineId: wrong.baseline_id, reason: 'Accept the corrected report field after human review' },
+    { agent: AGENT },
+  );
+  assert.notEqual(corrected.baseline_id, wrong.baseline_id);
+  assert.equal(corrected.previous_baseline_id, wrong.baseline_id);
+  assert.notEqual(corrected.eval_env_hash, wrong.eval_env_hash);
+
+  const verified = await service.runEval(
+    { hypothesis: 'Verify the corrected extractor under its own new baseline' },
+    { agent: AGENT, sessionId: AGENT.id },
+  );
+  assert.equal(verified.record.trust_level, 'VERIFIED');
+  assert.equal(verified.record.baseline_id, corrected.baseline_id);
+  assert.ok(verified.record.values.total_loc > 0);
+
+  const history = await service.queryHistory({ includeTainted: true }, { agent: AGENT });
+  assert.equal(history.total, 2);
+  const old = history.records.find((record) => record.record_id === tainted.record.record_id);
+  assert.equal(old.trust_level, 'TAINTED');
+  assert.equal(old.baseline_id, wrong.baseline_id);
+
+  await fs.rm(path.join(repo.root, '.dsh/milestone'), { recursive: true, force: true });
+  const restored = await service.projectState(AGENT);
+  assert.equal(restored.index.baseline.baseline_id, corrected.baseline_id);
+  assert.equal(restored.index.baseline.previous_baseline_id, wrong.baseline_id);
+  assert.equal(restored.schema.raw_metrics.total_loc.extractor.path, '$.total_loc');
+  assert.equal(restored.index.records.size, 2);
+});
+
+test('relocking rejects stale, unchanged and active-run states without rewriting history', async () => {
+  const { repo, service } = await setup();
+  const initialized = await initWithTemplate(repo, service);
+  await assert.rejects(
+    () => service.relockBaseline({ expectedBaselineId: 'bl_stale', reason: 'Reject a stale baseline identifier' }, { agent: AGENT }),
+    (error) => error.code === 'INVALID_ARGUMENT' && /active baseline changed/.test(error.message),
+  );
+  await assert.rejects(
+    () => service.relockBaseline(
+      { expectedBaselineId: initialized.baseline_id, reason: 'Reject a no-op baseline lock' },
+      { agent: AGENT },
+    ),
+    (error) => error.code === 'INVALID_ARGUMENT' && /already match/.test(error.message),
+  );
+  service.activeRuns.set('run_busy', { startedAt: new Date().toISOString() });
+  await assert.rejects(
+    () => service.relockBaseline(
+      { expectedBaselineId: initialized.baseline_id, reason: 'Reject relocking while an evaluation is active' },
+      { agent: AGENT },
+    ),
+    (error) => error.code === 'INVALID_ARGUMENT' && /active evaluations/.test(error.message),
+  );
+  service.activeRuns.clear();
+});
+
 test('an uncommitted change outside the pinned commit taints the run', async () => {
   const { repo, service } = await setup();
   await initWithTemplate(repo, service);

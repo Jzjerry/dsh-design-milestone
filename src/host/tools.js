@@ -66,6 +66,35 @@ export function createToolDefinitions(service, meta) {
       },
     },
     {
+      name: 'milestone_relock_baseline',
+      description:
+        'After a human has reviewed and edited the current schema or protected evaluation files, lock that on-disk state as a new baseline and publish the journal. This does not edit rules or rewrite old records; previous TAINTED records stay unchanged and only later evaluations use the new baseline.',
+      parameters: {
+        type: 'object',
+        properties: {
+          expected_baseline_id: {
+            type: 'string',
+            description: 'The currently active baseline id. The operation refuses to proceed if another baseline was locked meanwhile.',
+          },
+          reason: {
+            type: 'string',
+            description: 'Human-reviewed reason for changing the evaluation baseline, such as correcting a report extractor pattern.',
+          },
+        },
+        required: ['expected_baseline_id', 'reason'],
+      },
+      output: { schema: OUTPUT_SCHEMA, render: (_args, value) => textBlocks(renderRelock(value)) },
+      async execute(args, exec) {
+        return service.relockBaseline(
+          {
+            expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
+            reason: stringArg(args.reason, 'reason'),
+          },
+          { agent: exec.agent },
+        );
+      },
+    },
+    {
       name: 'milestone_run_eval',
       description:
         'Pin the working tree to a commit, run the hosted evaluation in an isolated snapshot, extract metrics deterministically and store one record. Takes no metric values: numbers come only from the artefacts.',
@@ -219,7 +248,8 @@ This repository tracks version metrics with Milestone.
 2. After changing source code, call milestone_run_eval with a hypothesis. Do not report metric numbers you did not receive from that tool.
 3. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
 4. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
-5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.`;
+5. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
+6. Use milestone_relock_baseline only after an explicit human request to adopt reviewed evaluation-rule changes. It never legitimizes an existing TAINTED record.`;
 
 function renderInit(value) {
   const metrics = (value.metrics ?? [])
@@ -234,6 +264,19 @@ function renderInit(value) {
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+function renderRelock(value) {
+  return [
+    `Baseline relocked: ${value.previous_baseline_id} -> ${value.baseline_id}.`,
+    `schema ${value.schema_hash}; environment ${value.eval_env_hash}`,
+    value.uncommitted_protected_files?.length
+      ? `Commit these protected changes before the next isolated evaluation: ${value.uncommitted_protected_files.join(', ')}`
+      : 'No uncommitted protected-file changes.',
+    value.published ? 'Updated Git notes with the full journal.' : 'Git notes were not updated.',
+    value.publish_warning,
+    value.note,
+  ].filter(Boolean).join('\n');
 }
 
 function renderRun(value) {

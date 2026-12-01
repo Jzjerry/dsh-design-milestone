@@ -14,6 +14,10 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
   Git, and locks the baseline environment hash. Its `overrides` accept
   `raw_metrics` and `categories`, so a new metric can select a declared
   category or create one by naming it.
+- `milestone_relock_baseline` adopts human-reviewed changes to the current
+  schema or protected evaluation files as a new baseline. It preserves the full
+  journal, publishes it to Git notes immediately, and never changes an existing
+  record's trust level.
 - `milestone_run_eval` pins the working tree to a commit, runs the pipeline in a
   detached `git worktree`, extracts raw metrics with regex, JSONPath or CSV
   extractors, evaluates derived formulas and hard constraints, and stores a
@@ -45,6 +49,15 @@ Tainted and hard-constraint-failing records stay out of the default frontier.
 4. When progress stalls, query the Pareto frontier and branch from the best
    record.
 
+### Correcting an evaluation rule
+
+If a report format changes or an extractor pattern was wrong, a human first
+reviews and edits the schema or protected files. The Agent then calls
+`milestone_relock_baseline` with the active `baseline_id` and the review reason.
+Commit any protected paths listed in the result, then run a new evaluation.
+There is no need to delete `.dsh/milestone` or `refs/notes/milestone`, and the
+old TAINTED record remains evidence of the old, broken extractor.
+
 ## Reading the side panel
 
 The header stays on one line: switch between **Repo** and **Session** inline, open **ⓘ** for preset, `HEAD`, baseline and status notices, or open **⚙** (**Appearance**) to pick a reading style and motion level.
@@ -70,5 +83,6 @@ Every reading style exposes the same three-tier hierarchy:
   sample projects are not implemented yet.
 - A run that is interrupted by a Host restart stays `running` in the log until a
   later reconciliation marks it.
-- `milestone_init_project` refuses to run twice; changing a baseline is a human
-  operation that this version does not expose.
+- `milestone_init_project` refuses to run twice. Relocking adopts the existing
+  on-disk state only; it is not an editor for evaluation rules and should only
+  follow an explicit human review.

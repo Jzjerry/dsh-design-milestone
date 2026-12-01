@@ -1,7 +1,7 @@
 /**
  * Host half of the Milestone bundle.
  *
- * Registers the four Agent tools, the baseline write guard and the loop
+ * Registers the five Agent tools, the baseline write guard and the loop
  * guidance. All behaviour lives in {@link MilestoneService} so that the panel,
  * the tests and the tools exercise one implementation.
  */

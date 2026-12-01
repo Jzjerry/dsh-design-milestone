@@ -40,6 +40,7 @@ test('the registered DSH guard returns undefined for allowed and agent-less call
   const service = apply(ctx, {});
   assert.deepEqual(registered, [
     'milestone_init_project',
+    'milestone_relock_baseline',
     'milestone_run_eval',
     'milestone_annotate',
     'milestone_query_and_branch',
