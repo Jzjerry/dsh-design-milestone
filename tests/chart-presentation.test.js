@@ -1,6 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commitColumns, comparableDelta, cueDuration, metricEpochs, observeChartTheme, sessionColor, trajectoryLinks } from '../src/shared/chart-presentation.js';
+import { branchColor, branchEdges, commitColumns, comparableDelta, cueDuration, metricEpochs, observeChartTheme, sessionColor, topoOrder, trajectoryLinks } from '../src/shared/chart-presentation.js';
+
+test('a parent is plotted before its children whatever the input order is', () => {
+  const mk = (id, parents, branch = 'main') => ({ record: { commit_id: id, parents, branch, committed_at: '2026-01-01T00:00:00Z' } });
+  // The child arrives before its parent, which a time-sorted list can produce.
+  const points = [mk('m1', ['c1']), mk('c1', []), mk('b1', ['c1'], 'feature')];
+  const ordered = topoOrder(points).map((point) => point.record.commit_id);
+  assert.equal(ordered[0], 'c1');
+  assert.ok(ordered.indexOf('c1') < ordered.indexOf('m1'));
+  assert.ok(ordered.indexOf('c1') < ordered.indexOf('b1'));
+});
+
+test('branches are drawn as one edge per parent, coloured by branch', () => {
+  const mk = (id, parents, branch) => ({ record: { commit_id: id, parents, branch } });
+  const points = [mk('c1', [], 'main'), mk('b1', ['c1'], 'feature'), mk('m1', ['c1'], 'main')];
+  const edges = branchEdges(points);
+  assert.deepEqual(edges.map((edge) => [edge.from, edge.to, edge.branch]), [[0, 1, 'feature'], [0, 2, 'main']]);
+  assert.notEqual(branchColor('main'), branchColor('feature'));
+  assert.equal(branchColor('main'), branchColor('main'));
+});
+
+test('a shallow history still links through the previous point on its branch', () => {
+  const mk = (id, parents, branch) => ({ record: { commit_id: id, parents, branch } });
+  // The real parent of s2 is not plotted (shallow clone).
+  const points = [mk('m1', [], 'main'), mk('s2', ['missing'], 'side')];
+  const edges = branchEdges(points);
+  assert.deepEqual(edges.map((edge) => [edge.from, edge.to]), [[0, 1]]);
+});
 
 test('a changed definition splits the series while an unchanged metric stays whole', () => {
   const epochs = [

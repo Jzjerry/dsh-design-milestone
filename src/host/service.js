@@ -1377,6 +1377,7 @@ export function summarizeRecord(record, notes = [], metrics) {
     session_id: finalized.run?.trigger?.session_id ?? null,
     commit: finalized.commit.short,
     commit_id: finalized.commit.id,
+    parents: finalized.commit.parents ?? [],
     commit_message: finalized.commit.message ?? null,
     branch: finalized.commit.branch,
     committed_at: finalized.commit.committed_at,

@@ -81,7 +81,7 @@ definition* so its value is never read as a delta against the current rule.
 
 The header stays on one line: switch between **Repo** and **Session** inline, open **ⓘ** for preset, `HEAD`, baseline and status notices, or open **⚙** (**Appearance**) to pick a reading style and motion level.
 
-- **Brief** uses quiet host tokens with neutral measured points, an accent best-so-far step line (or 2D Pareto staircase in **Trade-offs**), hollow rings for non-`VERIFIED` runs, and red `×` marks for hard-constraint failures.
+- **Brief** uses quiet host tokens with neutral measured points, an accent best-so-far step line (or 2D Pareto staircase in **Trade-offs**), hollow rings for non-`VERIFIED` runs, and red `×` marks for hard-constraint failures. On the commit axis each parent link is drawn as its own segment in that branch's colour, and commits are ordered by ancestry rather than by commit time.
 - **Signal desk** renders the panel as a digital storage oscilloscope with a phosphor CRT graticule, glowing `CH1` / `CH2` channel readouts, persistence fading, and full-screen measurement cursors.
 - **Field notes** renders the panel as a ruled fountain-pen lab notebook with taped graph paper, hand-inked curves and circles, yellow highlighter along the Pareto frontier, and sticky-note selection callouts.
 

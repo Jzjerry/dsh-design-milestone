@@ -94,6 +94,7 @@ export const plotCss = `
 .ms-plot .ms-chips{display:flex;gap:5px;overflow-x:auto;padding-bottom:2px;font-size:10.5px;color:var(--plot-muted)}
 .ms-plot .ms-chips button{flex:0 0 auto;padding:2px 9px;border:1px solid var(--ms-line-strong);border-radius:999px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .ms-plot .ms-chips button[aria-pressed=true]{color:var(--plot-ink);border-color:var(--plot-accent);background:var(--ms-accent-soft)}
+.ms-plot .ms-chips button i{width:7px;height:7px;border-radius:50%;margin-inline-end:5px;display:inline-block;vertical-align:baseline}
 .ms-plot .ms-sessions span{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
 .ms-plot .ms-sessions i{width:8px;height:8px;border-radius:50%}
 .ms-plot .ms-coverage{font-size:10px}

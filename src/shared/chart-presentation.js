@@ -74,6 +74,61 @@ export function metricEpochs(points, epochs, metric) {
   return { keys, boundaries, current, stale: keys.map((key) => key !== current) };
 }
 
+// Branch identity is a colour, not a sort key: the same branch keeps one hue.
+export function branchColor(name) {
+  return sessionColor(`branch:${name || '—'}`);
+}
+
+// History is a DAG, not a clock. Points are ordered so a plotted parent always
+// precedes its children; unrelated history keeps the incoming chronological
+// order as the tie-break.
+export function topoOrder(points) {
+  const byCommit = new Map();
+  points.forEach((point, index) => {
+    const id = point.record?.commit_id;
+    if (id && !byCommit.has(id)) byCommit.set(id, index);
+  });
+  const parents = points.map((point) => (point.record?.parents ?? [])
+    .map((id) => byCommit.get(id))
+    .filter((index) => index !== undefined));
+  const emitted = new Set();
+  const order = [];
+  while (order.length < points.length) {
+    let next = points.findIndex((_, index) => !emitted.has(index) && parents[index].every((parent) => emitted.has(parent)));
+    // A shallow clone can start mid-history; fall back to the oldest remaining
+    // point instead of dropping the whole series.
+    if (next < 0) next = points.findIndex((_, index) => !emitted.has(index));
+    emitted.add(next);
+    order.push(next);
+  }
+  return order.map((index) => points[index]);
+}
+
+// Parent edges, falling back to the same branch and then the previous point so
+// a shallow or partially plotted history still draws a walkable line.
+export function branchEdges(points) {
+  const byCommit = new Map();
+  points.forEach((point, index) => {
+    const id = point.record?.commit_id;
+    if (id && !byCommit.has(id)) byCommit.set(id, index);
+  });
+  const lastOnBranch = new Map();
+  const edges = [];
+  points.forEach((point, index) => {
+    const record = point.record ?? {};
+    const branch = record.branch || '';
+    const plottedParents = (record.parents ?? []).map((id) => byCommit.get(id))
+      .filter((parent) => parent !== undefined && parent < index);
+    const source = plottedParents.length > 0
+      ? plottedParents[0]
+      : lastOnBranch.has(branch) ? lastOnBranch.get(branch) : index > 0 ? index - 1 : -1;
+    for (const parent of plottedParents) edges.push({ from: parent, to: index, branch });
+    if (plottedParents.length === 0 && source >= 0) edges.push({ from: source, to: index, branch });
+    lastOnBranch.set(branch, index);
+  });
+  return edges;
+}
+
 export function cueDuration(previous, cue, motion, reduced) {
   return Number.isFinite(cue) && cue > previous && !reduced ? ({ light: 240, vivid: 420 }[motion] || 0) : 0;
 }

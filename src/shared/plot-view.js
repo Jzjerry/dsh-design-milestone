@@ -1,5 +1,5 @@
 import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
-import { bestSoFar, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, metricEpochs, observeChartTheme, sessionSwatch, trajectoryLinks } from './chart-presentation.js';
+import { bestSoFar, branchColor, branchEdges, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, metricEpochs, observeChartTheme, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
 import { commitViewport, viewportGestures } from './plot-viewport.js';
@@ -94,7 +94,11 @@ export function createPlot(React, ChartJS) {
     const allPoints = yMeta
       ? (isScatter ? buildScatter(records, xMeta, yMeta) : buildSeries(records, xMeta, yMeta))
       : [];
-    const points = filter === null ? allPoints : allPoints.filter(({ record }) => (record.branch || '') === filter);
+    const visible = filter === null ? allPoints : allPoints.filter(({ record }) => (record.branch || '') === filter);
+    // The commit axis is a DAG, so a parent is placed before its children even
+    // when the branch was written later than a sibling.
+    const points = byCommit ? topoOrder(visible) : visible;
+    const edges = byCommit ? branchEdges(points).map((edge) => ({ ...edge, color: branchColor(edge.branch) })) : [];
     const selected = records.find((record) => record.record_id === selectedId);
     const selectedPoint = selected && allPoints.find(({ record }) => record.record_id === selectedId);
     const hiddenByFilter = selected && filter !== null && (selected.branch || '') !== filter;
@@ -134,6 +138,7 @@ export function createPlot(React, ChartJS) {
     const signature = JSON.stringify([mode, xMeta, yMeta, skin, themeRevision, t.language, branches, sessionIds, xLog, yLog, showPath, showBest, colorSessions,
       points.map(({ x, y, order, record }) => [x, y, order, record.record_id, record.commit, record.commit_id, record.session_id, record.branch, record.trust_level, record.constraints_passed, record.baseline_id]),
       epochState?.keys,
+      edges.map((edge) => [edge.from, edge.to, edge.branch]),
     ]);
     const chartRef = React.useRef(null);
     const markRef = React.useRef(null);
@@ -237,6 +242,7 @@ export function createPlot(React, ChartJS) {
               best: best.series, bestIndex: isScatter ? -1 : best.best, frontier, corner, tail, latest: latestIndex, selected: -1,
               epochBreaks: epochState?.boundaries ?? [],
               epochLabel: t('plot.epochChange'),
+              edges,
               cornerText: corner ? t(skin === 'lab' ? 'plot.idealLab' : 'plot.ideal') : '',
               labels: {
                 best: !isScatter && bestReading ? `${tag[0]}${formatValue(bestReading.y)}` : '',
@@ -268,6 +274,7 @@ export function createPlot(React, ChartJS) {
                   lines.push(dy === null || dy === undefined ? value : `${value}   ${toneArrow[tone]} ${signed(dy)} ${t('chart.since')} ${shortCommit(before.point.record)}`);
                   if (isScatter) lines.unshift(`${metricText(t, 'metric', xMeta)}: ${formatValue(item.raw?.x)} ${unitOf(xMeta)}`.trim());
                   const flags = [];
+                  if (branches.length > 1 && record?.branch) flags.push(`⎇ ${record.branch}`);
                   if (record?.trust_level && record.trust_level !== 'VERIFIED') flags.push(record.trust_level);
                   if (record?.constraints_passed === false) flags.push(t('constraint.failed'));
                   if (flags.length) lines.push(flags.join(' · '));
@@ -467,7 +474,7 @@ export function createPlot(React, ChartJS) {
           ...branches.map((branch) => h('button', {
             key: branch, type: 'button', 'aria-pressed': branch === filter,
             onClick: () => setBranchFilter(branch === filter ? null : branch),
-          }, branch || '—')))
+          }, h('i', { style: { background: branchColor(branch) }, 'aria-hidden': true }), branch || '—')))
       : null;
     const sessionLegend = colorSessions
       ? h('div', { className: 'ms-chips ms-sessions' }, ...sessionGroups.map((group) => h('span', { key: group.sessionId || 'none' },

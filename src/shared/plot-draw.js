@@ -152,7 +152,25 @@ export const overlayPlugin = {
     ctx.clip();
 
     // 1 · measured path (trend) or full path on request (scatter).
-    if (cfg.path.length > 1 && (cfg.mode === 'line' || cfg.showPath)) {
+    // 1 · measured path: one coloured edge per parent link when the history
+    // is a DAG, otherwise one polyline through the plotted points.
+    if (cfg.edges?.length && cfg.mode === 'line') {
+      for (const edge of cfg.edges) {
+        const a = at(edge.from), b = at(edge.to);
+        if (!a || !b) continue;
+        style(ctx, {
+          color: edge.color ?? pal.trace,
+          width: skin === 'paper' ? 1.6 : 1.4,
+          alpha: skin === 'lab' ? 0.9 : 0.75,
+          dash: edge.from === edge.to - 1 ? undefined : [4, 3],
+          glow: skin === 'lab' ? pal.glow : 0,
+        });
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    } else if (cfg.path.length > 1 && (cfg.mode === 'line' || cfg.showPath)) {
       const line = skin === 'lab' ? { color: pal.trace, width: 1.5, alpha: cfg.mode === 'line' ? 0.95 : 0.5, glow: pal.glow }
         : skin === 'paper' ? { color: pal.trace, width: 1.3, alpha: 0.8 }
           : { color: pal.trace, width: 1, alpha: cfg.mode === 'line' ? 0.5 : 0.3 };
