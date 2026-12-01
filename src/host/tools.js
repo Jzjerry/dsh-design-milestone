@@ -43,6 +43,7 @@ export function createToolDefinitions(service, meta) {
             type: 'object',
             description:
               'Optional partial overrides for raw_metrics, derived_metrics, categories, constraints or eval_pipeline. ' +
+              'For GPU workloads set eval_pipeline.devices (e.g. ["nvidia"], ["rocm"], or explicit /dev paths) to pass accelerator nodes into the confined sandbox; eval_pipeline.confine may be set to false only as a last resort. ' +
               'Register or extend metrics here; give a metric a "category" to select a declared category or create a new one, ' +
               'and declare its label/order under "categories" (for example {"categories":{"profiling":{"label":"Profiling","order":50}}, ' +
               '"raw_metrics":{"cache_miss":{"category":"profiling","label":"Cache miss rate","unit":"ratio","goal":"minimize",' +

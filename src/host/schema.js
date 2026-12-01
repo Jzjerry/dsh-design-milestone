@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { ErrorCode, MilestoneError } from '../shared/errors.js';
 import { compileAll, compileExpression } from './formula.js';
 import { canonicalJson, sha256 } from './fsutil.js';
+import { normalizeDeviceDeclarations } from './devices.js';
 
 const PRESET_ROOT = fileURLToPath(new URL('../../presets/', import.meta.url));
 const GOALS = new Set(['minimize', 'maximize', 'none']);
@@ -113,6 +114,21 @@ export function validateSchema(input) {
   pipeline.use_worktree = pipeline.use_worktree !== false;
   pipeline.protected_files = asStringArray(pipeline.protected_files ?? [], 'eval_pipeline.protected_files');
   pipeline.clean = asStringArray(pipeline.clean ?? [], 'eval_pipeline.clean');
+
+  // Optional OS-sandbox device passthrough and confinement escape hatch.
+  // Both are normalized ONLY when their key is already present: schemaHash()
+  // covers this whole object and feeds eval_env_hash, so injecting a default
+  // here would invalidate every baseline created by an older plugin version.
+  if (pipeline.devices !== undefined) {
+    try {
+      pipeline.devices = normalizeDeviceDeclarations(pipeline.devices);
+    } catch (error) {
+      throw invalid(`eval_pipeline.devices: ${error.message}`);
+    }
+  }
+  if (pipeline.confine !== undefined && typeof pipeline.confine !== 'boolean') {
+    throw invalid('eval_pipeline.confine must be a boolean');
+  }
 
   // Categories are optional: an old schema without them keeps its hash, and a
   // declared or referenced category is normalized before metrics read it.

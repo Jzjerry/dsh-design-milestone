@@ -109,8 +109,17 @@ export class Git {
 
   /** @param {string} file */
   async isTracked(file) {
-    const result = await this.run(['ls-files', '--error-unmatch', '--', file], { allowFailure: true });
-    return result.code === 0;
+    const result = await this.run(['ls-files', '-z', '--error-unmatch', '--', `:(literal)${file}`], { allowFailure: true });
+    return result.code === 0 && result.stdout.split('\0').includes(file) && file !== '';
+  }
+
+  /** Ignored, untracked outputs only; a tracked file stays eligible even if ignored. */
+  async ignoredPaths(prefixes) {
+    const { stdout } = await this.run([
+      'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
+      ...prefixes.map((prefix) => `:(literal)${prefix}`),
+    ]);
+    return new Set(stdout.split('\0').slice(0, -1));
   }
 
   /**

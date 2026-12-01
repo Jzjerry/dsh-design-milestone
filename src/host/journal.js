@@ -12,6 +12,17 @@ import { canonicalJson, sha256, writeFileAtomic } from './fsutil.js';
 
 export const JOURNAL_VERSION = 1;
 
+/** Inodes can be reused, and a journal can also be truncated in place. */
+export async function journalStamp(fs, file) {
+  try {
+    const { dev, ino, size, birthtimeNs, mtimeNs, ctimeNs } = await fs.stat(file, { bigint: true });
+    return `${dev}:${ino}:${size}:${birthtimeNs}:${mtimeNs}:${ctimeNs}`;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
 /**
  * @typedef {{ journal_version: number, seq: number, event_id: string, type: string,
  *   occurred_at: string, repo_id: string, payload: Record<string, unknown> }} JournalEvent
@@ -30,8 +41,8 @@ export class Journal {
     this.events = [];
     /** @type {Promise<unknown>} */
     this.chain = Promise.resolve();
-    /** @type {number | bigint | null} */
-    this.fileIno = null;
+    /** @type {string | null} */
+    this.fileStamp = null;
     this.warnings = [];
   }
 
@@ -44,15 +55,11 @@ export class Journal {
   async load() {
     let text = '';
     try {
-      const stat = await this.fs.stat(this.file);
-      this.fileIno = stat.ino ?? null;
-      text = await this.fs.readFile(this.file, 'utf8');
+      this.fileStamp = await journalStamp(this.fs, this.file);
+      if (this.fileStamp !== null) text = await this.fs.readFile(this.file, 'utf8');
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      this.fileIno = null;
-      // Absent journal: do not create directories for a repository that never
-      // initialised Milestone. The first append creates the directory.
-      return;
+      this.fileStamp = null;
     }
     const lines = text.split('\n');
     /** @type {string[]} */
@@ -105,10 +112,7 @@ export class Journal {
       const line = `${JSON.stringify(event)}\n`;
       await this.fs.mkdir(this.dir, { recursive: true });
       await this.fs.appendFile(this.file, line, 'utf8');
-      if (this.fileIno === null) {
-        const stat = await this.fs.stat(this.file).catch(() => null);
-        this.fileIno = stat?.ino ?? null;
-      }
+      this.fileStamp = await journalStamp(this.fs, this.file).catch(() => null);
       this.events.push(event);
       return event;
     };

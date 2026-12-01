@@ -6,5 +6,8 @@
         maxOutputBytes: 262144
         maxArtifactBytes: 2097152
         protectFiles: true
-        autoInit: true
-        autoInitPreset: code_stats
+        # Auto-initialising every new repository with code_stats creates a
+        # meaningless baseline (and, for GPU projects, the wrong preset).
+        # Projects opt in explicitly via milestone_init_project instead.
+        autoInit: false
+        autoInitPreset: gpu_kernel

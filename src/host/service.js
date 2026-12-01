@@ -13,7 +13,7 @@ import { coerceValue, readArtifact, runExtractor } from './extract.js';
 import { compileAll, compileExpression, evaluateExpression } from './formula.js';
 import { canonicalJson, isContained, resolveInside, sha256, sha256Bytes, shortHash, truncate, writeFileAtomic } from './fsutil.js';
 import { Git } from './git.js';
-import { Journal } from './journal.js';
+import { Journal, journalStamp } from './journal.js';
 import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection.js';
 import { buildSchema, loadPreset, metricCatalog, schemaHash, validateSchema } from './schema.js';
 import { sampleAt, sessionSamples } from './telemetry.js';
@@ -120,37 +120,40 @@ export class MilestoneService {
   }
 
   /**
-   * Return the shared in-memory Journal for `dir`, reloading only if the file
-   * on disk was deleted or replaced (different inode) since it was opened.
+   * Share both recovery and opening so concurrent readers cannot restore over
+   * one another. Reload if the journal on disk no longer matches the cache.
    *
+   * @param {Git} git
    * @param {string} dir
    * @param {string} repoId
    */
-  async openJournal(dir, repoId) {
+  async openJournal(git, dir, repoId) {
     const key = path.resolve(dir);
     const pending = this.journalOpens.get(key);
     if (pending) return pending;
 
-    const recordsFile = path.join(dir, 'records.jsonl');
-    const stat = await this.fs.stat(recordsFile).catch(() => null);
-    const cached = this.journals.get(key);
-    if (
-      cached &&
-      cached.repoId === repoId &&
-      ((stat === null && cached.fileIno === null && cached.events.length === 0) ||
-        (stat !== null && cached.fileIno !== null && cached.fileIno === stat.ino))
-    ) {
-      return cached;
-    }
-
-    const opening = Journal.open({ fs: this.fs, dir, repoId })
-      .then((journal) => {
-        this.journals.set(key, journal);
-        return journal;
-      })
-      .finally(() => {
-        if (this.journalOpens.get(key) === opening) this.journalOpens.delete(key);
-      });
+    const opening = (async () => {
+      const recordsFile = path.join(dir, 'records.jsonl');
+      const cached = this.journals.get(key);
+      let stamp;
+      let chain;
+      do {
+        chain = cached?.chain;
+        await chain;
+        stamp = await journalStamp(this.fs, recordsFile);
+      } while (chain !== cached?.chain);
+      if (cached?.repoId === repoId && stamp === cached.fileStamp && (stamp !== null || cached.events.length === 0)) {
+        if (cached.events.length > 0) return cached;
+        if (!(await this.hydrateFromNotes(git, dir).catch(() => false))) return cached;
+      } else {
+        await this.hydrateFromNotes(git, dir).catch(() => {});
+      }
+      const journal = await Journal.open({ fs: this.fs, dir, repoId });
+      this.journals.set(key, journal);
+      return journal;
+    })().finally(() => {
+      if (this.journalOpens.get(key) === opening) this.journalOpens.delete(key);
+    });
     this.journalOpens.set(key, opening);
     return opening;
   }
@@ -179,8 +182,7 @@ export class MilestoneService {
     if (key) this.nonGitAgents.delete(key);
     const repoId = await git.repoId();
     const dir = path.join(git.root, this.journalDir);
-    await this.hydrateFromNotes(git, dir).catch(() => {});
-    const journal = await this.openJournal(dir, repoId);
+    const journal = await this.openJournal(git, dir, repoId);
     return { git, repoId, dir, journal, cwd };
   }
 
@@ -419,6 +421,7 @@ export class MilestoneService {
       });
       this.cacheMatcher(agent, context.git.root, schema);
 
+      const entry = pipelineEntry(schema.eval_pipeline);
       return {
         project_name: schema.project_name,
         preset: schema.preset,
@@ -437,7 +440,10 @@ export class MilestoneService {
         })),
         protected_files: schema.eval_pipeline.protected_files,
         skipped_templates: skippedTemplates,
-        template_warning: args.installTemplates === false ? undefined : this.templateWarning(schema),
+        ...(args.installTemplates !== false && entry && Object.hasOwn(definition.templates ?? {}, entry)
+          && !skippedTemplates.includes(entry) ? {
+            template_warning: `Commit the generated pipeline entry point (${entry}) so worktree runs can find it.`,
+          } : {}),
       };
     });
   }
@@ -832,12 +838,6 @@ export class MilestoneService {
     };
   }
 
-  templateWarning(schema) {
-    const entry = schema.eval_pipeline.args[0];
-    if (!entry) return undefined;
-    return `Commit the generated pipeline entry point (${entry}) so worktree runs can find it.`;
-  }
-
   /**
    * Hosted evaluation: pin a commit synchronously under the repository lock so
    * later workspace edits cannot race the snapshot, then run the isolated
@@ -1068,6 +1068,8 @@ export class MilestoneService {
           executor: 'hosted',
           isolation: useSandboxClone ? 'clone' : useWorktree ? 'worktree' : 'in-place',
           sandbox_enforcement: execution.enforcement ?? 'none',
+          devices: execution.devices ?? [],
+          devices_requested: execution.devicesRequested ?? [],
           plugin_version: PLUGIN_VERSION,
         },
         status: 'valid',
@@ -1429,9 +1431,11 @@ export class MilestoneService {
    * point must be committed or the run would silently fail.
    */
   async requireTrackedPipeline(git, schema) {
-    const entry = schema.eval_pipeline.args[0];
+    const entry = pipelineEntry(schema.eval_pipeline);
     if (!entry) return;
-    const tracked = await git.isTracked(entry);
+    const target = path.resolve(git.root, schema.eval_pipeline.cwd, entry);
+    const relative = path.relative(git.root, resolveInside(git.root, target));
+    const tracked = !path.isAbsolute(entry) && await git.isTracked(relative.replaceAll(path.sep, '/'));
     if (!tracked) {
       fail(ErrorCode.PIPELINE_NOT_TRACKED, `Pipeline entry '${entry}' is not tracked by Git`, {
         hint: 'Commit the evaluation script, or set eval_pipeline.use_worktree to false',
@@ -1456,7 +1460,13 @@ export class MilestoneService {
     const started = Date.now();
     let result;
     try {
-      result = await this.exec([pipeline.executable, ...pipeline.args], { cwd, timeoutMs, signal, confine: true });
+      result = await this.exec([pipeline.executable, ...pipeline.args], {
+        cwd,
+        timeoutMs,
+        signal,
+        confine: pipeline.confine !== false,
+        devices: pipeline.devices ?? [],
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new MilestoneError(
@@ -1470,6 +1480,8 @@ export class MilestoneService {
       stderr: result.stderr,
       timedOut: result.timedOut === true,
       enforcement: result.enforcement,
+      devices: result.devices ?? [],
+      devicesRequested: result.devicesRequested ?? [],
       durationSec: (Date.now() - started) / 1000,
     };
   }
@@ -1586,11 +1598,19 @@ export class MilestoneService {
    */
   async environmentFingerprint(root, schema) {
     const entries = [];
-    for (const relative of [...schema.eval_pipeline.protected_files].sort()) {
-      const isGlob = /[*?[\]]/.test(relative);
-      if (isGlob) {
+    const patterns = [...schema.eval_pipeline.protected_files].sort();
+    const prefixes = patterns.filter(isProtectedGlob).map((pattern) => {
+      const base = resolveInside(root, protectedGlobPrefix(pattern));
+      return path.relative(root, base).replaceAll(path.sep, '/') || '.';
+    });
+    const ignored = prefixes.length > 0 ? await new Git({ exec: this.exec, root }).ignoredPaths(prefixes) : new Set();
+    for (const relative of patterns) {
+      if (isProtectedGlob(relative)) {
         const files = await this.expandGlob(root, relative);
-        for (const file of files) entries.push({ path: path.relative(root, file).replaceAll('\\', '/'), hash: await this.hashFile(file) });
+        for (const file of files) {
+          const name = path.relative(root, file).replaceAll(path.sep, '/');
+          if (!ignored.has(name)) entries.push({ path: name, hash: await this.hashFile(file) });
+        }
         continue;
       }
       const target = resolveInside(root, relative);
@@ -1618,8 +1638,7 @@ export class MilestoneService {
 
   /** Very small `dir/**` expansion; deeper globs are refused. */
   async expandGlob(root, pattern) {
-    const prefix = pattern.replace(/\/\*\*$/, '').replace(/\/\*$/, '');
-    const base = resolveInside(root, prefix);
+    const base = resolveInside(root, protectedGlobPrefix(pattern));
     /** @type {string[]} */
     const files = [];
     const walk = async (directory) => {
@@ -1659,6 +1678,22 @@ export class MilestoneService {
     return this.config.maxOutputBytes ?? 262_144;
   }
 }
+
+function pipelineEntry({ args }) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') return args[i + 1];
+    if (arg === '-') return undefined; // stdin, not a script file
+    // Python options with an operand; module/inline invocations have no script path.
+    if (arg === '-X' || arg === '-W') i++;
+    else if (/^-[cm](?:$|[^-])/.test(arg)) return undefined;
+    else if (!arg.startsWith('-')) return arg;
+  }
+  return undefined;
+}
+
+const isProtectedGlob = (pattern) => /[*?[\]]/.test(pattern);
+const protectedGlobPrefix = (pattern) => pattern.replace(/\/\*\*?$/, '');
 
 function agentKey(agent) {
   const id = /** @type {{ id?: unknown }} */ (agent)?.id;
@@ -1972,6 +2007,8 @@ export function summarizeRecord(record, notes = [], metrics, schema) {
     warnings: finalized.provenance.warnings ?? [],
     isolation: finalized.run.isolation,
     sandbox_enforcement: finalized.run.sandbox_enforcement,
+    devices: finalized.run.devices ?? [],
+    devices_requested: finalized.run.devices_requested ?? [],
     constraints_passed: constraintSummary.passed,
     failed_constraints: constraintSummary.failed,
     values: selected,
@@ -1993,6 +2030,11 @@ function recordSummary(record) {
     `constraints: ${failed.length === 0 ? 'all passed' : `failed ${failed.join(', ')}`}`,
     `isolation: ${record.run.isolation} (sandbox enforcement: ${record.run.sandbox_enforcement})`,
   ];
+  const requested = record.run.devices_requested ?? [];
+  if (requested.length > 0) {
+    const granted = record.run.devices ?? [];
+    lines.push(`devices: ${granted.length > 0 ? granted.join(', ') : `none resolved (declared ${requested.join(', ')})`}`);
+  }
   if (record.provenance.warnings.length > 0) lines.push(`warnings: ${record.provenance.warnings.join('; ')}`);
   return lines.join('\n');
 }

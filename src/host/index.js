@@ -10,6 +10,7 @@ import { registerPanelRoute } from './panel.js';
 import { createToolDefinitions, SYSTEM_PROMPT } from './tools.js';
 import { sessionSamples, summarizeSession } from './telemetry.js';
 import { MilestoneService } from './service.js';
+import { injectDeviceBinds, resolveDevices } from './devices.js';
 
 export const name = 'milestone';
 
@@ -45,7 +46,7 @@ export function apply(ctx, config = {}) {
     return { createdAt: session.header?.createdAt, events: session.ownEvents() };
   };
 
-  const exec = makeExec({ subprocess, sandbox });
+  const exec = makeExec({ subprocess, sandbox, fs });
 
   const service = new MilestoneService({
     fs,
@@ -111,7 +112,9 @@ export function apply(ctx, config = {}) {
   }
 
   if (settings.panel !== false) {
-    ctx.effect(() => registerPanelRoute({ ctx, service }) ?? (() => {}));
+    ctx.inject(['connection', 'agents'], (scope) => {
+      scope.effect(() => registerPanelRoute({ ctx: scope, service }));
+    });
   }
 
   // Warm the protection matcher as soon as an Agent exists, so a write attempt
@@ -229,18 +232,40 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
  * Adapt the DSH subprocess service to the plain `exec` shape the engine and the
  * Git adapter expect, optionally confining the evaluation through the sandbox.
  *
- * @param {{ subprocess: any, sandbox: any }} services
+ * Accelerator pipelines keep the official confinement and get an explicit,
+ * allowlisted `--dev-bind` for each device node they declared. DSH's bwrap
+ * profile mounts a fresh devtmpfs with `--dev /dev`, which hides /dev/nvidia*
+ * and friends; passing the whole host /dev (or disabling confinement) would be
+ * far broader than "give this benchmark one GPU".
+ *
+ * @param {{ subprocess: any, sandbox: any, fs: any }} services
  * @returns {import('./git.js').ExecFn}
  */
-function makeExec({ subprocess, sandbox }) {
-  const exec = async (argv, { cwd, timeoutMs, signal, confine } = {}) => {
+export function makeExec({ subprocess, sandbox, fs }) {
+  const exec = async (argv, { cwd, timeoutMs, signal, confine, devices } = {}) => {
     let finalArgv = [...argv];
     let enforcement = 'none';
+    const requested = devices ?? [];
+    let granted = [];
     if (confine && sandbox) {
       const policy = { mode: 'workspace-write', workspaceRoot: cwd, additionalWritableRoots: [] };
       const confined = await sandbox.confine(finalArgv, policy, signal);
       finalArgv = confined.argv;
       enforcement = confined.enforcement ?? 'partial';
+    }
+    if (requested.length > 0) {
+      if (!sandbox || !confine) {
+        throw new Error('Device passthrough requires OS confinement; leave eval_pipeline.confine enabled');
+      }
+      granted = await resolveDevices(fs, requested);
+      if (granted.length === 0) {
+        // Fail loudly instead of letting the pipeline report a misleading
+        // "CUDA is not available" from inside an otherwise healthy sandbox.
+        throw new Error(`No accelerator device nodes found for [${requested.join(', ')}] under /dev`);
+      }
+      // The profile's `--dev /dev` comes before the separator; binding
+      // individual nodes there keeps the rest of the device namespace closed.
+      finalArgv = injectDeviceBinds(finalArgv, granted);
     }
     const executable = await subprocess.resolveExecutable(finalArgv[0], undefined, signal);
     const handle = subprocess.spawn({
@@ -280,6 +305,8 @@ function makeExec({ subprocess, sandbox }) {
       stderr: timedOut ? `${stderr}\n[terminated after ${timeoutMs} ms]` : stderr,
       timedOut,
       enforcement,
+      devices: granted,
+      devicesRequested: requested,
     };
   };
   exec.sandboxAvailable = Boolean(sandbox);

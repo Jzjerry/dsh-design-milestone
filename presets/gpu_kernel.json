@@ -18,6 +18,9 @@
     ],
     "clean": [
       ".dsh/milestone/eval-out"
+    ],
+    "devices": [
+      "nvidia"
     ]
   },
   "raw_metrics": {

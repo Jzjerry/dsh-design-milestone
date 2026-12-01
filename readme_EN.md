@@ -77,8 +77,8 @@ Default settings are declared in [`cordis.patch.yml`](./cordis.patch.yml) and ca
 | :--- | :--- | :--- |
 | `milestoneDir` | `.dsh/milestone` | Local store for journal records, schema, and run logs (automatically gitignored) |
 | `protectFiles` | `true` | Enables the tool write guard blocking Agent edits to baseline files and local store |
-| `autoInit` | `true` | Automatically initializes an uninitialized Git repository when a Session starts |
-| `autoInitPreset` | `code_stats` | Preset used during automatic initialization |
+| `autoInit` | `false` | Automatically initializes an uninitialized Git repository when a Session starts (off by default so a fresh repo never gets a meaningless baseline; initialize explicitly with `milestone_init_project`) |
+| `autoInitPreset` | `gpu_kernel` | Preset used during automatic initialization (only applies when `autoInit: true`) |
 | `maxOutputBytes` | `262144` | Maximum bytes captured from evaluation subprocess output |
 | `maxArtifactBytes` | `2097152` | Maximum bytes read from a single artifact file during extraction |
 | `publish` | `true` | Mirrors the full journal and schema to `refs/notes/milestone` after successful runs |
@@ -88,6 +88,14 @@ Default settings are declared in [`cordis.patch.yml`](./cordis.patch.yml) and ca
 ### 1. Isolated Hosted Evaluation & Write Protection
 
 - **Isolated Checkouts & Non-Blocking Runs**: Synchronously pins the working tree to a commit under a per-repository lock, then runs the pipeline inside a detached `git worktree` or an independent OS-sandboxed clone. Runs execute asynchronously in the background by default so long builds or synthesis jobs never stall the conversation.
+- **Narrow GPU Device Passthrough**: DSH's bwrap sandbox mounts a fresh devtmpfs with `--dev /dev`, which hides every host device node from a CUDA/ROCm kernel. The plugin keeps the **full OS confinement** and only adds `--dev-bind <node> <node>` for explicitly declared devices to the argv returned by `sandbox.confine()`. Declare them in `eval_pipeline.devices`:
+  - `["nvidia"]` (the `gpu_kernel` preset default): resolves an allowlist of `/dev/nvidia[0-9]*`, `/dev/nvidiactl`, `/dev/nvidia-uvm*`, `/dev/nvidia-modeset`, `/dev/nvidia-caps/*` at run time;
+  - `["rocm"]`: `/dev/kfd`, `/dev/dri/renderD*`, `/dev/dri/card*`;
+  - or explicit paths such as `["/dev/nvidia0"]` to pin a single GPU.
+  The granted nodes are stored in `run.devices` and shown in the record archive and summary; `sandbox_enforcement` stays `full` because file isolation is not weakened.
+  Only the `bwrap` backend is supported: missing devices, a non-bwrap runner, or disabled confinement **fails loudly** instead of silently degrading into `CUDA is not available`.
+  Set `eval_pipeline.confine: false` as a last-resort escape hatch (non-Linux or unusual drivers); the record then reports `sandbox_enforcement: none`.
+- **Protected Directory Fingerprints**: A directory glob such as `common/**` skips files that are both untracked and Git-ignored, such as `__pycache__`. Tracked and explicitly listed files are still checked. If an old baseline included ignored files, review the difference and relock it without deleting history.
 - **Tool-Level Write Guard**: Uses `ctx.tools.guard` to reject `write`, `edit`, `delete_file`, `move_file`, and multi-file `apply_patch` edits targeting `.dsh/milestone/**` and protected baseline files (evaluation scripts, constraints, testbenches, benchmarks).
 - **Trust Tiers**:
   - **`VERIFIED`**: Hosted isolated run, clean pinned commit, environment and schema hashes identical to the locked baseline, and all declared metrics extracted.
@@ -108,7 +116,7 @@ Default settings are declared in [`cordis.patch.yml`](./cordis.patch.yml) and ca
 | Preset ID | Domain | Tracked Metrics & Hard Constraints |
 | :--- | :--- | :--- |
 | `code_stats` | General software engineering (default) | `total_loc`, `code_files`, `max_file_loc`, `avg_file_loc`, `test_pass_rate`; includes starter script `scripts/milestone/eval.mjs`; hard constraint `test_pass_rate >= 1` |
-| `gpu_kernel` | GPU kernel tuning (CUDA / Triton) | `latency_us`, `p99_us`, `reg_per_thread`, `smem_kb`, `max_abs_error`, derived `tflops`; hard constraint `max_abs_error <= 0.001` |
+| `gpu_kernel` | GPU kernel tuning (CUDA / Triton) | `latency_us`, `p99_us`, `reg_per_thread`, `smem_kb`, `max_abs_error`, derived `tflops`; hard constraint `max_abs_error <= 0.001`; declares `devices: ["nvidia"]` so the GPU is reachable without dropping OS isolation |
 | `ic_vivado` | FPGA / IC design with Vivado | `lut`, `ff`, `bram`, `wns`, `target_period`, `power_w`, derived `fmax_mhz`; protects `constraints/**` and `tb/**`; hard constraints `wns >= 0`, `lut <= 50000` |
 
 ### 4. Interactive DSH Sidebar Panel
@@ -148,7 +156,7 @@ You can drive Milestone directly through natural conversation:
 
 ### Step-by-Step Workflow
 
-1. **Initialize the repository**: Starting a DSH Session in an uninitialized Git repository automatically installs the default `code_stats` preset. You can also ask the Agent to run `milestone_init_project` with `gpu_kernel`, `ic_vivado`, or custom metric `overrides`.
+1. **Initialize the repository**: Auto-initialization is off by default. Ask the Agent to run `milestone_init_project` with `gpu_kernel` (GPU kernels), `code_stats`, or `ic_vivado`, plus `overrides` when needed (for example `{"eval_pipeline":{"devices":["nvidia"]}}`).
 2. **Commit the evaluation script**: Commit any generated starter script (such as `scripts/milestone/eval.mjs`) so isolated worktrees and sandbox clones include it.
 3. **Iterate & run background evaluations**: After editing source code, the Agent calls `milestone_run_eval` with its `hypothesis`. It pins the commit, returns a `run_id` immediately, and runs the pipeline in the background; poll status with `milestone_query_and_branch(action="get_run")` (or pass `wait: true` when inline completion is needed).
 4. **Annotate & branch from the frontier**: Once real metrics return, the Agent calls `milestone_annotate` with its post-hoc `observation`. When optimization stalls or constraints fail repeatedly, query the frontier via `milestone_query_and_branch(action="query_pareto")` and fork a new branch from the best node using `action="checkout_branch"`.
@@ -176,6 +184,12 @@ git push origin refs/notes/milestone
 # Fetch metric notes on another machine
 git fetch origin refs/notes/milestone:refs/notes/milestone
 ```
+
+### Resetting a local Milestone project
+
+Reset only to start a new history. To adopt changed rules or evaluation inputs, prefer staging the rules or relocking the baseline. Wait for any evaluation to finish and close the project's Milestone sessions before archiving both the local store (default `.dsh/milestone`) and `refs/notes/milestone`. **Moving the local store alone does not reset the project**: the active Notes ref restores it.
+
+If the active ref exists, use `git update-ref refs/notes/milestone-backup-YYYYMMDD refs/notes/milestone` with an unused backup name and verify it points at the same object. Then remove the active local ref with `git update-ref -d refs/notes/milestone`. After moving the local store aside, run `milestone_init_project` explicitly. Do not fetch the old Notes back into the active ref after resetting.
 
 ### Development & Testing
 

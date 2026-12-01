@@ -77,8 +77,8 @@ dsh web
 | :--- | :--- | :--- |
 | `milestoneDir` | `.dsh/milestone` | 本地指标日志、schema 与运行记录存储目录（自动加入 `.gitignore`） |
 | `protectFiles` | `true` | 是否启用工具层写保护，禁止 Agent 直接修改基准文件与本地存储 |
-| `autoInit` | `true` | 在未初始化的 Git 仓库新建会话时是否自动初始化默认预设 |
-| `autoInitPreset` | `code_stats` | 自动初始化时采用的预设名称 |
+| `autoInit` | `false` | 在未初始化的 Git 仓库新建会话时是否自动初始化默认预设（默认关闭，避免给每个新仓库落下无意义的基线；项目按需显式调用 `milestone_init_project`） |
+| `autoInitPreset` | `gpu_kernel` | 自动初始化时采用的预设名称（仅在 `autoInit: true` 时生效） |
 | `maxOutputBytes` | `262144` | 评测子进程日志捕获字节上限 |
 | `maxArtifactBytes` | `2097152` | 指标解析读取单个产物文件的字节上限 |
 | `publish` | `true` | 每次评测成功后是否同步写入 `refs/notes/milestone` |
@@ -88,6 +88,14 @@ dsh web
 ### 1. 隔离托管评测与防篡改写保护
 
 - **隔离快照执行**：调用评测时在仓库级互斥锁内同步锁定 Commit，并在隔离的 `git worktree` 或 OS 沙箱独立克隆（Sandbox Clone）中执行评测流水线；默认后台异步运行，耗时较长的构建或综合任务不会阻塞当前对话。
+- **GPU 设备精确直通**：DSH 的 bwrap 沙箱用 `--dev /dev` 挂出全新的 devtmpfs，CUDA/ROCm 算子因此看不到显卡。插件**保留完整 OS 隔离**，只在 `sandbox.confine()` 返回的 argv 里为声明的设备补 `--dev-bind <node> <node>`。在 `schema.json` 的 `eval_pipeline.devices` 里声明能力即可：
+  - `["nvidia"]`（`gpu_kernel` 预设默认）：运行时按白名单解析 `/dev/nvidia[0-9]*`、`/dev/nvidiactl`、`/dev/nvidia-uvm*`、`/dev/nvidia-modeset`、`/dev/nvidia-caps/*`；
+  - `["rocm"]`：`/dev/kfd`、`/dev/dri/renderD*`、`/dev/dri/card*`；
+  - 也可写具体路径（如 `["/dev/nvidia0"]`）限定单卡。
+  实际放行的节点会写进 `run.devices` 并显示于记录归档与摘要，`sandbox_enforcement` 仍为 `full`（文件隔离未被削弱）。
+  仅 `bwrap` 后端支持；设备不存在、后端不匹配或关掉隔离时都会**显式报错**，而不是静默退化成 `CUDA is not available`。
+  如需完全关闭 OS 隔离（非 Linux / 特殊驱动场景），可设 `eval_pipeline.confine: false` 作为最后逃生口——此时记录会标注 `sandbox_enforcement: none`。
+- **受保护目录指纹**：目录通配项（如 `common/**`）跳过 Git 忽略且未跟踪的文件，例如 `__pycache__`；已跟踪文件仍参与指纹，显式列出的文件也照常检查。若旧基线确实包含了被忽略的文件，请审阅差异后重锁，不必删除历史。
 - **工具层写保护**：通过 `ctx.tools.guard` 拦截针对 `.dsh/milestone/**` 以及预设声明的受保护路径（如评测脚本、约束文件、测试集）的 `write`、`edit`、`delete_file`、`move_file` 与 `apply_patch` 写操作。
 - **可信度分级**：
   - **`VERIFIED`**：隔离工作区运行、提交洁净、受保护文件与 schema 环境哈希与基线完全一致、所有指标提取完整。
@@ -108,7 +116,7 @@ dsh web
 | 预设 ID | 适用场景 | 典型追踪指标与硬约束 |
 | :--- | :--- | :--- |
 | `code_stats` | 通用软件工程（默认） | `total_loc`、`code_files`、`max_file_loc`、`avg_file_loc`、`test_pass_rate`；附带零依赖评测模板脚本 `scripts/milestone/eval.mjs`；硬约束 `test_pass_rate >= 1` |
-| `gpu_kernel` | GPU 高性能算子调优 | `latency_us`、`p99_us`、`reg_per_thread`、`smem_kb`、`max_abs_error`、衍生吞吐 `tflops`；硬约束 `max_abs_error <= 0.001` |
+| `gpu_kernel` | GPU 高性能算子调优 | `latency_us`、`p99_us`、`reg_per_thread`、`smem_kb`、`max_abs_error`、衍生吞吐 `tflops`；硬约束 `max_abs_error <= 0.001`；默认声明 `devices: ["nvidia"]`，在保留 OS 隔离的前提下放行 GPU |
 | `ic_vivado` | FPGA / IC Vivado 设计 | `lut`、`ff`、`bram`、`wns`、`target_period`、`power_w`、衍生 `fmax_mhz`；保护 `constraints/**` 与 `tb/**`；硬约束 `wns >= 0`、`lut <= 50000` |
 
 ### 4. DSH 侧边栏交互式可视化面板
@@ -148,7 +156,7 @@ dsh web
 
 ### 完整工作流
 
-1. **初始化项目**：在未初始化的 Git 仓库中启动 DSH 会话时，插件默认安装 `code_stats` 预设；也可让 Agent 调用 `milestone_init_project` 切换为 `gpu_kernel`、`ic_vivado` 或自定义 `overrides`。
+1. **初始化项目**：默认不自动初始化；让 Agent 调用 `milestone_init_project` 选择 `gpu_kernel`（GPU 算子）、`code_stats` 或 `ic_vivado`，并按需传 `overrides`（例如 `{"eval_pipeline":{"devices":["nvidia"]}}`）。
 2. **提交评测脚本**：如果预设生成了评测模板脚本（如 `scripts/milestone/eval.mjs`），请先将其提交至 Git，以便隔离 worktree / 沙箱克隆中能访问该文件。
 3. **迭代与后台评测**：每次修改源码后，Agent 调用 `milestone_run_eval` 传入设计假设（`hypothesis`），工具锁定提交并立即返回 `run_id` 在后台执行，随后通过 `milestone_query_and_branch(action="get_run")` 获取结果（若需阻塞等待可传 `wait: true`）。
 4. **实证复盘与帕累托分叉**：评测完成后，Agent 基于真实数值调用 `milestone_annotate` 追加归因分析（`observation`）；若优化停滞或触发约束违例，调用 `milestone_query_and_branch(action="query_pareto")` 与 `checkout_branch` 从最佳历史节点分叉。
@@ -176,6 +184,12 @@ git push origin refs/notes/milestone
 # 在其他机器拉取指标 Notes
 git fetch origin refs/notes/milestone:refs/notes/milestone
 ```
+
+### 重置本地 Milestone 项目
+
+仅在确实需要从零开始时重置；调整指标或评测配置应优先使用规则变更或重锁基线。先等待评测结束并关闭该项目的 Milestone 会话，再归档本地存档目录（默认 `.dsh/milestone`）和 Git 的 `refs/notes/milestone`。**只挪走本地存档不算重置**：插件会从活动 Notes 引用恢复项目。
+
+若活动 Notes 引用存在，先用 `git update-ref refs/notes/milestone-backup-YYYYMMDD refs/notes/milestone` 建立一个未使用的备份引用并核对其指向，再用 `git update-ref -d refs/notes/milestone` 移除活动引用（仅影响本地）。移走本地存档后，显式运行 `milestone_init_project`。不要在重置后立刻把旧 Notes 拉回同一个活动引用。
 
 ### 本地开发与测试
 

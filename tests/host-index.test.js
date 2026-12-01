@@ -52,6 +52,7 @@ function mockContext(repoRoot, options = {}) {
   const toolDefs = new Map();
   const effects = [];
   const handlers = new Map();
+  const injections = [];
   let guard;
   let promptSection;
   const ctx = {
@@ -78,12 +79,15 @@ function mockContext(repoRoot, options = {}) {
       effects.push(callback());
       return () => {};
     },
+    inject(keys, mount) {
+      injections.push({ keys, mount });
+    },
     on(name, handler) {
       handlers.set(name, handler);
       return () => {};
     },
   };
-  return { ctx, registered, toolDefs, handlers, getGuard: () => guard, getPromptSection: () => promptSection, options };
+  return { ctx, registered, toolDefs, handlers, injections, getGuard: () => guard, getPromptSection: () => promptSection, options };
 }
 
 test('the registered DSH guard returns undefined for allowed and agent-less calls', async () => {
@@ -118,6 +122,28 @@ test('the registered DSH guard returns undefined for allowed and agent-less call
   const denied = guard({ agent: { id: 'session_test' }, name: 'write', arguments: { path: 'scripts/milestone/eval.mjs' } });
   assert.equal(typeof denied, 'string');
   assert.match(denied, /protected baseline file/);
+});
+
+test('panel routes mount when Connection appears and clean up when it goes away', async () => {
+  const repo = await makeRepo();
+  const { ctx, injections } = mockContext(repo.root);
+  apply(ctx, { autoInit: false });
+  const [{ keys, mount }] = injections;
+  assert.deepEqual(keys, ['connection', 'agents']);
+  const routes = new Map();
+  const disposers = [];
+  const agents = new Map([['fixture', { id: 'fixture' }]]);
+  const connection = { fetch: { register(route) {
+    routes.set(route.path, route);
+    return () => routes.delete(route.path);
+  } } };
+  mount({ get: key => ({ agents, connection })[key], effect: setup => disposers.push(setup()) });
+  const snapshot = routes.get('/api/milestone/snapshot');
+  const response = await snapshot.fetch(new Request('http://localhost/api/milestone/snapshot?sessionId=fixture'));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).initialized, false);
+  for (const dispose of disposers) dispose();
+  assert.equal(routes.size, 0);
 });
 
 test('a new Agent in an uninitialised repository receives the default metrics', async () => {

@@ -46,6 +46,51 @@ test('initialises a project, locks a baseline and refuses a second init', async 
   );
 });
 
+test('init tool returns lossless JSON when no template is installed', async () => {
+  const { service } = await setup();
+  const tool = createToolDefinitions(service).find((entry) => entry.name === 'milestone_init_project');
+  const result = await tool.execute({ preset: 'gpu_kernel', install_templates: false }, { agent: AGENT });
+  assert.equal(result.preset, 'gpu_kernel');
+  assert.equal(Object.hasOwn(result, 'template_warning'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+});
+
+test('hosted runs pass interpreter flags and ignore generated Git-ignored caches, not tracked files', async () => {
+  const repo = await makeRepo({
+    '.gitignore': 'common/__pycache__/\ncommon/golden.txt\n',
+    'common/source.py': 'value = 1\n',
+    'bench/eval.mjs': `
+      import fs from 'node:fs';
+      fs.mkdirSync('../common/__pycache__', { recursive: true });
+      fs.writeFileSync('../common/__pycache__/source.pyc', 'ignored');
+      fs.mkdirSync('../.dsh/milestone/eval-out', { recursive: true });
+      fs.writeFileSync('../.dsh/milestone/eval-out/code-stats.json', JSON.stringify({
+        total_loc: 5, code_files: 2, max_file_loc: 3, test_pass_rate: 1,
+      }));
+    `,
+  });
+  await repo.write('common/golden.txt', 'expected');
+  assert.equal((await repo.git('add', '-f', 'common/golden.txt')).code, 0);
+  assert.equal((await repo.git('commit', '-m', 'track an explicitly ignored fixture')).code, 0);
+  const service = new MilestoneService({ fs, exec: repo.exec, resolveWorkingDirectory: async () => repo.root });
+  const config = { executable: 'node', cwd: 'bench', args: ['--no-warnings', './eval.mjs'], protected_files: ['bench/eval.mjs', 'common/**'] };
+  await service.initProject({ preset: 'code_stats', installTemplates: false, overrides: { eval_pipeline: config } }, { agent: AGENT });
+  const { git, schema } = await service.projectState(AGENT);
+  await service.requireTrackedPipeline(git, { eval_pipeline: { ...config, args: ['-B', './eval.mjs'] } });
+  await assert.rejects(
+    () => service.requireTrackedPipeline(git, { eval_pipeline: { ...config, args: ['-B', './missing.py'] } }),
+    { code: 'PIPELINE_NOT_TRACKED' },
+  );
+  const run = await service.runEval({ hypothesis: 'an ignored cache is written in the snapshot' }, { agent: AGENT });
+  assert.equal(run.record.trust_level, 'VERIFIED');
+
+  const before = await service.environmentFingerprint(repo.root, schema);
+  await repo.write('common/golden.txt', 'changed');
+  const after = await service.environmentFingerprint(repo.root, schema);
+  assert.ok(after.entries.some(({ path }) => path === 'common/golden.txt'));
+  assert.notEqual(after.hash, before.hash);
+});
+
 test('hosted run stores a VERIFIED record with real extracted values', async () => {
   const { repo, service } = await setup();
   await initWithTemplate(repo, service);
@@ -527,6 +572,26 @@ test('a checkout without a local journal hydrates it from the sidecar note', asy
   assert.equal(snapshot.initialized, true);
   assert.equal(snapshot.records.length, 1);
   assert.ok(await fs.readFile(path.join(repo.root, '.dsh/milestone/records.jsonl'), 'utf8'));
+});
+
+test('a cached journal observes in-place truncation once the sidecar is archived', async () => {
+  const { repo, service } = await setup();
+  const initial = await initWithTemplate(repo, service);
+  await service.runEval({ hypothesis: 'publish before a deliberate reset' }, { agent: AGENT });
+  const { journal } = await service.context(AGENT);
+  await fs.truncate(journal.file, 0);
+  const restored = await Promise.all([service.projectState(AGENT), service.projectState(AGENT)]);
+  assert.equal(restored[0].journal, restored[1].journal);
+  assert.equal(restored[0].index.baseline.baseline_id, initial.baseline_id);
+
+  assert.equal((await repo.git('update-ref', 'refs/notes/milestone-test-backup', 'refs/notes/milestone')).code, 0);
+  assert.equal((await repo.git('update-ref', '-d', 'refs/notes/milestone')).code, 0);
+  const ino = (await fs.stat(journal.file)).ino;
+  await fs.truncate(journal.file, 0);
+  assert.equal((await fs.stat(journal.file)).ino, ino);
+  const reset = await service.initProject({ preset: 'code_stats', installTemplates: false }, { agent: AGENT });
+  assert.notEqual(reset.baseline_id, initial.baseline_id);
+  assert.equal((await service.projectState(AGENT)).index.records.size, 0);
 });
 
 test('tiered metric governance lets bootstrap and additive changes run autonomously, gating breaking edits', async () => {
