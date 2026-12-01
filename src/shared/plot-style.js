@@ -62,7 +62,25 @@ export const plotCss = `
 .ms-plot .ms-axis{display:flex;align-items:center;gap:5px;min-width:0;flex:1 1 120px}
 .ms-plot .ms-axis>span{font-size:10px;font-weight:700;color:var(--plot-muted)}
 .ms-plot select{font:inherit;font-size:11px;min-height:26px;max-width:100%;min-width:0;flex:1;padding:3px 6px;border:1px solid var(--ms-line-strong);border-radius:6px;background:var(--ms-base);color:inherit}
-.ms-plot .ms-ctrl-end{display:flex;gap:4px;margin-inline-start:auto}
+.ms-plot .ms-ctrl-end{display:flex;gap:4px;margin-inline-start:auto;align-items:center}
+.ms-plot .ms-replay-btn{display:grid;place-items:center;min-width:26px;height:26px;padding:0 7px;border:1px solid var(--ms-line-strong);border-radius:6px;background:transparent;color:var(--plot-muted);font:inherit;font-size:11px;font-weight:700;cursor:pointer}
+.ms-plot .ms-replay-btn:hover:not(:disabled),.ms-plot .ms-replay-btn[aria-pressed=true]{color:var(--plot-accent);border-color:var(--plot-accent);background:var(--ms-accent-soft)}
+.ms-plot .ms-replay-btn:disabled{opacity:.4;cursor:default}
+
+/* Inline animation replay & export deck */
+.ms-plot .ms-anim{display:grid;gap:7px;padding:9px;border:1px solid var(--ms-line);border-radius:10px;background:var(--ms-surface);min-width:0}
+.ms-plot .ms-anim-stage{width:100%;border-radius:7px;overflow:hidden;border:1px solid var(--ms-line)}
+.ms-plot .ms-anim-canvas{display:block;width:100%;height:auto;cursor:default}
+.ms-plot .ms-anim-bar,.ms-plot .ms-anim-export{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px}
+.ms-plot .ms-anim-bar button,.ms-plot .ms-anim-export button{font:inherit;font-size:11px;font-weight:600;min-height:25px;padding:2px 8px;border:1px solid var(--ms-line-strong);border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.ms-plot .ms-anim-bar button:hover:not(:disabled),.ms-plot .ms-anim-export button:hover:not(:disabled){border-color:var(--plot-accent);background:var(--ms-accent-soft)}
+.ms-plot .ms-anim-export .ms-primary{border-color:var(--plot-accent);color:var(--plot-accent)}
+.ms-plot .ms-anim-scrub{flex:1 1 90px;min-width:60px;accent-color:var(--plot-accent);cursor:pointer}
+.ms-plot .ms-anim-time{font:600 10px/1 ${MONO};color:var(--plot-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ms-plot .ms-anim-speed{flex:0 0 auto;min-height:25px;padding:2px 5px}
+.ms-plot .ms-anim-size{flex:1 1 110px;min-height:25px}
+.ms-plot .ms-anim-btns{display:inline-flex;gap:5px;align-items:center;margin-inline-start:auto}
+.ms-plot .ms-anim-prog{font:600 10.5px/1 ${MONO};color:var(--plot-accent)}
 .ms-plot .ms-zoom-reset{font:inherit;font-size:10.5px;font-weight:600;padding:2px 8px;border:1px dashed var(--ms-line-strong);border-radius:5px;background:transparent;color:var(--plot-muted);cursor:pointer}
 .ms-plot .ms-zoom-reset:disabled{opacity:.45;cursor:default}
 .ms-plot .ms-canvas{cursor:crosshair}
@@ -154,9 +172,14 @@ export const plotCss = `
 .ms-plot[data-plot-skin=lab] .ms-faint{color:var(--plot-muted)}
 .ms-plot[data-plot-skin=lab] .ms-ctrl{padding:2px 2px 0}
 .ms-plot[data-plot-skin=lab] .ms-axis>span{color:#c9ccd1;font-size:9px;letter-spacing:.12em}
-.ms-plot[data-plot-skin=lab] select,.ms-plot[data-plot-skin=lab] .ms-pop>summary,.ms-plot[data-plot-skin=lab] .ms-chips button,.ms-plot[data-plot-skin=lab] .ms-note-actions button{
+.ms-plot[data-plot-skin=lab] select,.ms-plot[data-plot-skin=lab] .ms-pop>summary,.ms-plot[data-plot-skin=lab] .ms-chips button,.ms-plot[data-plot-skin=lab] .ms-note-actions button,.ms-plot[data-plot-skin=lab] .ms-replay-btn,.ms-plot[data-plot-skin=lab] .ms-anim button{
   font-family:${MONO};font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#e8eaed;border:1px solid #0c0d0e;border-radius:3px;
   background:linear-gradient(180deg,#4a4f55,#2c2f33);box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 1px 1px rgba(0,0,0,.5)}
+.ms-plot[data-plot-skin=lab] .ms-replay-btn[aria-pressed=true],.ms-plot[data-plot-skin=lab] .ms-anim .ms-primary{color:#3dff8f;border-color:#2a7a52}
+.ms-plot[data-plot-skin=lab] .ms-anim{background:#16191d;border:1px solid #2a7a52;border-radius:6px;padding:7px}
+.ms-plot[data-plot-skin=lab] .ms-anim-stage{border:2px solid #0a0b0c;border-radius:5px}
+.ms-plot[data-plot-skin=lab] .ms-anim-scrub{accent-color:#3dff8f}
+.ms-plot[data-plot-skin=lab] .ms-anim-prog{color:#3dff8f}
 .ms-plot[data-plot-skin=lab] select option,.ms-plot[data-plot-skin=lab] select optgroup{background:#1f2124;color:#e8eaed;text-transform:none}
 .ms-plot[data-plot-skin=lab] .ms-pop>summary{padding:0 8px;font-weight:700}
 .ms-plot[data-plot-skin=lab] .ms-pop[open]>summary,.ms-plot[data-plot-skin=lab] .ms-chips button[aria-pressed=true]{background:linear-gradient(180deg,#24272a,#34383d);box-shadow:inset 0 1px 3px rgba(0,0,0,.7);color:#3dff8f}
@@ -204,9 +227,13 @@ export const plotCss = `
 .ms-plot[data-plot-skin=paper] .ms-chip{font-family:${HAND};font-size:12px;border-radius:40% 60% 50% 45%/60% 45% 55% 40%;border-width:1.5px;padding:0 7px}
 .ms-plot[data-plot-skin=paper] .ms-xname{font-family:Georgia,ui-serif,serif;font-style:italic;font-size:11px}
 .ms-plot[data-plot-skin=paper] .ms-axis>span{font-family:${HAND};font-size:13px;color:var(--plot-ink);font-weight:400}
-.ms-plot[data-plot-skin=paper] select,.ms-plot[data-plot-skin=paper] .ms-pop>summary,.ms-plot[data-plot-skin=paper] .ms-chips button,.ms-plot[data-plot-skin=paper] .ms-note-actions button{
+.ms-plot[data-plot-skin=paper] select,.ms-plot[data-plot-skin=paper] .ms-pop>summary,.ms-plot[data-plot-skin=paper] .ms-chips button,.ms-plot[data-plot-skin=paper] .ms-note-actions button,.ms-plot[data-plot-skin=paper] .ms-replay-btn,.ms-plot[data-plot-skin=paper] .ms-anim button{
   font-family:${HAND};font-size:12.5px;color:var(--plot-ink);background:transparent;border:1.5px solid var(--plot-ink);
   border-radius:255px 15px 225px 15px/15px 225px 15px 255px}
+.ms-plot[data-plot-skin=paper] .ms-replay-btn[aria-pressed=true]{background:rgba(255,225,77,.65);color:var(--plot-ink);border-color:var(--plot-ink)}
+.ms-plot[data-plot-skin=paper] .ms-anim{background:#fffef9;border:1px solid #d4c7a8;border-radius:2px;box-shadow:0 4px 12px -6px rgba(60,40,0,.3)}
+.ms-plot[data-plot-skin=paper] .ms-anim-stage{border:1px solid #d4c7a8;border-radius:2px}
+.ms-plot[data-plot-skin=paper] .ms-anim .ms-primary{color:var(--plot-accent);border-color:var(--plot-accent)}
 .ms-plot[data-plot-skin=paper] select option{font-family:Georgia,serif}
 .ms-plot[data-plot-skin=paper] .ms-pop[open]>summary,.ms-plot[data-plot-skin=paper] .ms-chips button[aria-pressed=true]{background:rgba(255,225,77,.55)}
 .ms-plot[data-plot-skin=paper] .ms-pop-body{background:#fffdf5;border:1px solid #d8d0b8;border-radius:2px;color:var(--plot-ink);box-shadow:0 8px 18px -6px rgba(60,40,0,.35);font-family:Georgia,ui-serif,serif}

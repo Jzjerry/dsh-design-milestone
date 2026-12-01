@@ -1,5 +1,7 @@
 import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
 import { bestSoFar, branchColor, branchEdges, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, frontier2d, idealCorner, metricEpochs, observeChartTheme, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
+import { buildAnimScene } from './anim-scene.js';
+import { createAnimPlayer } from './anim-player.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
 import { plotCss } from './plot-style.js';
 import { commitViewport, viewportGestures } from './plot-viewport.js';
@@ -38,6 +40,7 @@ function palette(el) {
     trace: v('--plot-trace', '#888'), point: v('--plot-point', '#888'), accent: v('--plot-accent', '#4176e6'),
     accent2: v('--plot-accent2', '#4176e6'), cursor: v('--plot-cursor', '#4176e6'), highlight: v('--plot-highlight', '#ffe14d'),
     good: v('--plot-good', '#2f9e63'), bad: v('--plot-bad', '#c0392b'), surface: v('--plot-surface', '#fff'),
+    base: v('--ms-base', v('--dsw-alias-bg-base', '#fff')),
     screen: v('--plot-screen', '#000'), tipBg: v('--plot-tip-bg', 'rgba(20,20,24,.92)'), tipInk: v('--plot-tip-ink', '#fff'),
     glow: Number(v('--plot-glow', '0')) || 0,
     font: css.fontFamily, mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -47,6 +50,7 @@ function palette(el) {
 
 export function createPlot(React, ChartJS) {
   const h = React.createElement;
+  const AnimPlayer = createAnimPlayer(React);
 
   return function Chart({ data, t, mode, selectedId, onSelect, onDetails, skin, motion = 'off', cue = 0 }) {
     const options = axisOptions(data);
@@ -71,6 +75,7 @@ export function createPlot(React, ChartJS) {
     const [showFrontier, setShowFrontier] = React.useState(true);
     const [bySession, setBySession] = React.useState(false);
     const [zoomed, setZoomed] = React.useState(false);
+    const [replaying, setReplaying] = React.useState(false);
     const resetZoomRef = React.useRef(null);
     const canvasRef = React.useRef(null);
     const plotRef = React.useRef(null);
@@ -154,9 +159,10 @@ export function createPlot(React, ChartJS) {
     const panSuppressionRef = React.useRef(0);
     const previousCue = React.useRef(cue);
 
+    const showReplay = replaying && points.length >= 2;
     React.useEffect(() => {
       const canvas = canvasRef.current;
-      if (!canvas || points.length === 0) return undefined;
+      if (showReplay || !canvas || points.length === 0) return undefined;
       const pal = palette(plotRef.current || canvas);
       const font = skin === 'lab' ? pal.mono : skin === 'paper' ? pal.hand : pal.font;
       const frontierSet = new Set(frontier);
@@ -325,7 +331,7 @@ export function createPlot(React, ChartJS) {
       return () => { chart.destroy(); chartRef.current = null; resetZoomRef.current = null; };
       // The signature covers every value the chart draws.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [signature]);
+    }, [signature, showReplay]);
 
     React.useEffect(() => {
       const chart = chartRef.current;
@@ -335,17 +341,17 @@ export function createPlot(React, ChartJS) {
       chart.update('none');
       const p = index >= 0 && chart.getDatasetMeta(0).data[index];
       if (p && markRef.current) { markRef.current.style.left = `${p.x}px`; markRef.current.style.top = `${p.y}px`; }
-    }, [signature, selectedId]);
+    }, [signature, selectedId, showReplay]);
 
     // The zoom plugin owns the scale range; double-click returns to the data.
     React.useEffect(() => {
       const canvas = canvasRef.current;
-      if (!canvas) return undefined;
+      if (showReplay || !canvas) return undefined;
       const onDouble = () => resetZoomRef.current?.();
       canvas.addEventListener('dblclick', onDouble);
       return () => canvas.removeEventListener('dblclick', onDouble);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [signature]);
+    }, [signature, showReplay]);
 
     const stopCue = React.useRef(null);
     React.useLayoutEffect(() => () => stopCue.current?.(), [motion, cue, selectedId, signature]);
@@ -492,10 +498,21 @@ export function createPlot(React, ChartJS) {
       h('summary', { title: t('plot.legend'), 'aria-label': t('plot.legend') }, skin === 'lab' ? 'HELP' : '?'),
       h('div', { className: 'ms-pop-body' }, h('ul', { className: 'ms-key' }, legendItems.map(([k, text]) => h('li', { key: k }, h('i', { 'data-k': k, 'aria-hidden': true }), text)))));
 
+    const canAnimate = points.length >= 2;
+    const replayBtn = h('button', {
+      type: 'button',
+      className: 'ms-replay-btn',
+      disabled: !canAnimate,
+      'aria-pressed': showReplay,
+      title: canAnimate ? t(showReplay ? 'plot.replayExit' : 'plot.replay') : t('plot.animNeedPoints'),
+      'aria-label': t('plot.replay'),
+      onClick: () => setReplaying((prev) => !prev),
+    }, skin === 'lab' ? (showReplay ? 'LIVE' : 'PLAY') : (showReplay ? '■' : '▶'));
+
     const controls = h('div', { className: 'ms-ctrl' },
       h('label', { className: 'ms-axis' }, h('span', null, t('chart.y')), select('y', activeY, yOptions, isScatter ? setScatterY : setLineY)),
       h('label', { className: 'ms-axis' }, h('span', null, t('chart.x')), select('x', activeX, isScatter ? yOptions : xOptions, isScatter ? setScatterX : setLineX)),
-      h('span', { className: 'ms-ctrl-end' }, zoomed && h('button', { type: 'button', className: 'ms-zoom-reset', title: t('plot.zoomHint'), onClick: () => resetZoomRef.current?.() }, t('plot.resetZoom')), more, help));
+      h('span', { className: 'ms-ctrl-end' }, zoomed && !showReplay && h('button', { type: 'button', className: 'ms-zoom-reset', title: t('plot.zoomHint'), onClick: () => resetZoomRef.current?.() }, t('plot.resetZoom')), replayBtn, more, help));
 
     const legend = branches.length > 1 || filter !== null
       ? h('div', { className: 'ms-chips', role: 'group', 'aria-label': t('chart.branchLegend') },
@@ -522,23 +539,71 @@ export function createPlot(React, ChartJS) {
     };
     const coverage = points.length < records.length ? t('chart.points', { used: points.length, total: records.length }) : null;
 
+    const animScene = React.useMemo(() => {
+      if (!showReplay) return null;
+      const pal = plotRef.current && typeof window !== 'undefined' ? palette(plotRef.current) : {};
+      return buildAnimScene({
+        project: data.project || 'Milestone',
+        mode: isScatter ? 'scatter' : 'line',
+        skin,
+        points,
+        history,
+        edges,
+        columns,
+        byCommit,
+        xMeta,
+        yMeta,
+        xTitle: byCommit ? t('chart.axis.commitTitle') : metricText(t, 'metric', xMeta),
+        yTitle: metricText(t, 'metric', yMeta),
+        xUnit: unitOf(xMeta),
+        yUnit: unitOf(yMeta),
+        xGoalText: goalGlyph(goalX),
+        yGoalText: goalGlyph(goalY),
+        xLog,
+        yLog,
+        staleMask,
+        epochBreaks: epochState?.boundaries ?? [],
+        epochLabel: t('plot.epochChange'),
+        corner,
+        cornerText: corner ? t(skin === 'lab' ? 'plot.idealLab' : 'plot.ideal') : '',
+        showBest,
+        showFrontier,
+        showPath,
+        colorSessions,
+        palette: pal,
+        labels: {
+          best: t(skin === 'paper' ? 'plot.bestHand' : 'plot.best'),
+          frontierCount: t('plot.frontierCount'),
+          runs: t('plot.runs'),
+          breakthrough: t('plot.breakthrough'),
+          play: t('plot.play'),
+          pause: t('plot.pause'),
+          restart: t('plot.restart'),
+          captions: t('plot.captions'),
+        },
+      });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showReplay, signature, data.project]);
+
     return h('div', { className: 'ms-plot', 'data-plot-skin': skin, 'data-mode': isScatter ? 'scatter' : 'line', ref: plotRef },
       h('style', null, plotCss),
-      h('div', { className: 'ms-screen' },
-        skin === 'lab' && h('div', { className: 'ms-scope-top', 'aria-hidden': true },
-          h('span', { className: 'ms-run' }, 'RUN'), h('span', null, isScatter ? 'XY' : 'Y–T'), h('span', null, `${points.length} pts`), h('span', null, yLog ? 'LOG' : 'LIN')),
-        readingBar,
-        points.length
-          ? h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}` },
-              h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}` }),
-              h('i', { ref: markRef, className: 'ms-beacon', 'aria-hidden': true }))
-          : h('p', { className: 'ms-faint' }, t('empty.points')),
-        h('div', { className: 'ms-xname', 'aria-hidden': true }, byCommit ? t('chart.axis.commitTitle') : axisTitle(xMeta))),
+      showReplay && animScene
+        ? h(AnimPlayer, { scene: animScene, t, skin, onClose: () => setReplaying(false) })
+        : h('div', { className: 'ms-screen' },
+            skin === 'lab' && h('div', { className: 'ms-scope-top', 'aria-hidden': true },
+              h('span', { className: 'ms-run' }, 'RUN'), h('span', null, isScatter ? 'XY' : 'Y–T'), h('span', null, `${points.length} pts`), h('span', null, yLog ? 'LOG' : 'LIN')),
+            readingBar,
+            points.length
+              ? h('div', { className: 'ms-canvas', tabIndex: 0, onKeyDown, title: t('plot.zoomHint'), 'aria-label': `${axisTitle(yMeta)} × ${axisTitle(xMeta)} · ${t('plot.key.keyboard')} · ${t('plot.zoomHint')}` },
+                  h('canvas', { ref: canvasRef, role: 'img', 'aria-label': `${axisTitle(xMeta)} × ${axisTitle(yMeta)}` }),
+                  h('i', { ref: markRef, className: 'ms-beacon', 'aria-hidden': true }))
+              : h('p', { className: 'ms-faint' }, t('empty.points')),
+            h('div', { className: 'ms-xname', 'aria-hidden': true }, byCommit ? t('chart.axis.commitTitle') : axisTitle(xMeta))),
       controls,
       legend,
       sessionLegend,
       coverage && h('div', { className: 'ms-faint ms-coverage' }, coverage),
-      note,
+      !showReplay && note,
     );
   };
 }
