@@ -396,8 +396,11 @@ function renderInit(value) {
 }
 
 function renderRelock(value) {
+  const governance = value.governance
+    ? ` [governance: ${value.governance.tier}, ${value.governance.approval}]`
+    : '';
   return [
-    `Baseline relocked: ${value.previous_baseline_id} -> ${value.baseline_id}.`,
+    `Baseline relocked: ${value.previous_baseline_id} -> ${value.baseline_id}${governance}.`,
     `schema ${value.schema_hash}; environment ${value.eval_env_hash}`,
     value.uncommitted_protected_files?.length
       ? `Commit these protected changes before the next isolated evaluation: ${value.uncommitted_protected_files.join(', ')}`
