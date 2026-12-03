@@ -164,12 +164,15 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
   if (!agent) return { approved: false, reason: 'Governance approval requires an active Session agent.' };
 
   const userQuestions = ctx.get('userQuestions');
+  let questionError;
   if (userQuestions?.ask) {
     try {
+      // An `approval` intent must be a plain blocking ask: `ask()` rejects
+      // `wait` on it with BAD_INTENT, so passing `wait: { callId }` here would
+      // drop the decision before any Client can show it.
       const answer = await userQuestions.ask({
         agent,
         ...(signal ? { signal } : {}),
-        ...(callId ? { wait: { callId } } : {}),
         questions: [
           {
             id: 'milestone-governance',
@@ -204,6 +207,7 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
         return { approved: false, reason: 'Governance approval was cancelled.' };
       }
       // Fall through to ctx.approval when userQuestions has no attached interactive surface.
+      questionError = error;
     }
   }
 
@@ -227,7 +231,14 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
     }
   }
 
-  return { approved: false };
+  // No channel accepted the request: say so, instead of reporting a refusal the
+  // human never had a chance to give.
+  return {
+    approved: false,
+    reason: questionError
+      ? `The approval prompt could not be shown (${questionError.message}). No baseline rule was changed.`
+      : 'No interactive approval channel is available in this session; no baseline rule was changed.',
+  };
 }
 
 /**

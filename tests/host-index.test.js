@@ -210,6 +210,16 @@ test('host governance approval integrates with DSH userQuestions and approval se
   );
   assert.equal(asked.length, 1);
   assert.equal(asked[0].questions[0].intent.kind, 'approval');
+  // DSH accepts an approval intent only as a plain blocking ask: sending `wait`
+  // makes ask() reject the request with BAD_INTENT before any UI sees it.
+  assert.equal(asked[0].wait, undefined);
+  assert.equal(asked[0].questions.length, 1);
+  const [question] = asked[0].questions;
+  assert.deepEqual(
+    question.options.map((option) => option.label),
+    [question.intent.approve, question.intent.reject],
+  );
+  assert.ok(question.detail.length > 0);
 
   answerOption = 'Approve';
   const approved = await stageTool.execute(
