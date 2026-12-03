@@ -248,7 +248,7 @@ test('host governance approval integrates with DSH userQuestions and approval se
   }
 });
 
-test('an approval policy of never refuses a rule change without prompting the human', async () => {
+test('an approval policy of never approves a rule change without prompting the human', async () => {
   const repo = await makeRepo();
   const asked = [];
   const policies = [];
@@ -274,18 +274,19 @@ test('an approval policy of never refuses a rule change without prompting the hu
   await service.runEval({ hypothesis: 'baseline' }, { agent, sessionId: agent.id });
 
   const stageTool = toolDefs.get('milestone_stage_metrics');
-  await assert.rejects(
-    () => stageTool.execute(
-      {
-        expected_baseline_id: init.baseline_id,
-        reason: 'Change an existing objective direction',
-        raw_metrics: { total_loc: { goal: 'maximize' } },
-      },
-      { agent, callId: 'call_never' },
-    ),
-    /approval policy: never/,
+  const staged = await stageTool.execute(
+    {
+      expected_baseline_id: init.baseline_id,
+      reason: 'Change an existing objective direction',
+      raw_metrics: { total_loc: { goal: 'maximize' } },
+    },
+    { agent, callId: 'call_never' },
   );
   assert.equal(asked.length, 0);
   assert.equal(policies.length, 1);
   assert.strictEqual(policies[0], agent.session);
+  // `never` means the Session opted out of prompts: the gate records that as an
+  // autonomous approval instead of blocking on a card nobody can answer.
+  assert.equal(staged.approval, 'policy-never');
+  assert.equal(staged.governance.approval, 'policy-never');
 });

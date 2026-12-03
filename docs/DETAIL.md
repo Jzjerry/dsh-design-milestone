@@ -18,8 +18,9 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
   evaluation files as a new baseline after explicit human approval (prompted via
   DSH's session approval card when invoked by an Agent, or triggered directly via
   `POST /api/milestone/relock`). A Session whose approval policy is `never` is
-  never prompted: the request fails closed and says why, and the human can still
-  relock through the panel route. It preserves the full journal, publishes it to
+  never prompted, because nobody can answer a card there: the gate records an
+  autonomous approval (`approval: policy-never`) in the baseline event and
+  proceeds, which is what full-access Sessions have already opted into. It preserves the full journal, publishes it to
   Git notes immediately, and never changes an existing record's trust level.
 - `milestone_stage_metrics` calibrates, adds, or updates metric and constraint
   definitions (`raw_metrics`, `derived_metrics`, `categories`, `add_constraints`,

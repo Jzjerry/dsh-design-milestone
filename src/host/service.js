@@ -471,6 +471,7 @@ export class MilestoneService {
         contextDetails,
       );
     }
+    return decision;
   }
 
   /**
@@ -535,7 +536,7 @@ export class MilestoneService {
         const changedSummary = changedMetrics.length
           ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
           : 'protected evaluation files or pipeline fingerprint changed on disk';
-        await this.requireGovernanceApproval({
+        const decision = await this.requireGovernanceApproval({
           kind: 'relock_baseline',
           agent,
           callId,
@@ -554,7 +555,11 @@ export class MilestoneService {
           ].join('\n'),
           contextDetails: { baseline_id: index.baseline.baseline_id, changed_metrics: changedMetrics },
         });
-        governance = { tier: 'review_required', actor: 'agent', approval: 'user-approved' };
+        governance = {
+          tier: 'review_required',
+          actor: 'agent',
+          approval: decision?.approval ?? 'user-approved',
+        };
       } else {
         governance = { tier: 'review_required', actor, approval: actor === 'human' ? 'user-approved' : 'autonomous' };
       }
@@ -605,7 +610,7 @@ export class MilestoneService {
       approval: governance.approval,
       uncommitted_protected_files: uncommitted,
       published,
-      publish_warning: publishWarning,
+      ...(publishWarning ? { publish_warning: publishWarning } : {}),
       note: 'Existing records keep their original baseline and trust level; only subsequent evaluations use the new baseline.',
     };
   }
@@ -740,7 +745,7 @@ export class MilestoneService {
         ...changedMetrics.filter((m) => m.change !== 'added').map((m) => `metric ${m.name} (${m.change})`),
         ...changedConstraints.filter((c) => c.change !== 'added').map((c) => `constraint ${c.id} (${c.change})`),
       ].join(', ');
-      await this.requireGovernanceApproval({
+      const decision = await this.requireGovernanceApproval({
         kind: 'stage_metrics',
         agent,
         callId,
@@ -764,7 +769,7 @@ export class MilestoneService {
           changed_constraints: changedConstraints,
         },
       });
-      approval = 'user-approved';
+      approval = decision?.approval ?? 'user-approved';
     } else if (actor === 'human') {
       approval = 'user-approved';
     }
@@ -806,8 +811,9 @@ export class MilestoneService {
         });
       }
       // The tier can only escalate while we waited (more VERIFIED history, or a
-      // protected file changed). Fail closed rather than stage unapproved.
-      if (actor === 'agent' && approval !== 'user-approved') {
+      // protected file changed). Fail closed rather than stage unapproved; a
+      // `policy-never` session was approved by that policy, not by a person.
+      if (actor === 'agent' && approval === 'autonomous') {
         const escalated = classifyStageGovernance({
           index: currentIndex,
           changedMetrics,

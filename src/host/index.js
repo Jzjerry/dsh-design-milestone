@@ -164,18 +164,14 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
   if (!agent) return { approved: false, reason: 'Governance approval requires an active Session agent.' };
 
   const approval = ctx.get('approval');
-  // A Session whose approval policy is `never` must not be prompted at all: the
-  // decision can only be a refusal, so asking would just be a question the human
-  // has already opted out of.
+  // A Session whose approval policy is `never` (for example the
+  // danger-full-access preset) has opted out of approval prompts: nobody can
+  // answer a card there, so the gate records an autonomous approval rather than
+  // blocking work the human already delegated. The journal keeps the reason.
   const policy = typeof approval?.effectivePolicy === 'function' && agent.session
     ? approval.effectivePolicy(agent.session)
     : null;
-  if (policy === 'never') {
-    return {
-      approved: false,
-      reason: 'Approval prompts are disabled in this Session (approval policy: never); no baseline rule was changed.',
-    };
-  }
+  if (policy === 'never') return { approved: true, approval: 'policy-never' };
 
   const userQuestions = ctx.get('userQuestions');
   let questionError;

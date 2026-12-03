@@ -22,7 +22,7 @@ function textBlocks(text) {
  * @param {{ version: string }} meta
  */
 export function createToolDefinitions(service, meta) {
-  return [
+  const definitions = [
     {
       name: 'milestone_init_project',
       description:
@@ -299,6 +299,72 @@ export function createToolDefinitions(service, meta) {
       },
     },
   ];
+  // DSH validates every tool value as lossless JSON before the model sees it: a
+  // property holding `undefined`, a NaN, or a class instance makes the whole
+  // call fail as invalid output. Normalise once at this boundary so a service
+  // result that omits a warning (or carries a not-a-number metric) still returns.
+  return definitions.map((definition) => ({
+    ...definition,
+    async execute(args, exec) {
+      return jsonOutput(await definition.execute(args, exec));
+    },
+  }));
+}
+
+/**
+ * Detach a value into plain lossless JSON: object properties JSON would drop are
+ * dropped here too, array holes become `null`, and a non-finite number becomes
+ * `null` (JSON has no other representation for it) instead of failing the call.
+ *
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function jsonOutput(value) {
+  const detached = jsonValue(value, new Set());
+  if (detached === undefined) throw new Error('tool output is not JSON-serializable');
+  return detached;
+}
+
+/** @param {unknown} value @param {Set<object>} ancestors */
+function jsonValue(value, ancestors) {
+  if (value === null) return null;
+  switch (typeof value) {
+    case 'string':
+    case 'boolean':
+      return value;
+    case 'number':
+      return Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null;
+    case 'bigint':
+      return String(value);
+    case 'undefined':
+    case 'function':
+    case 'symbol':
+      return undefined;
+    default:
+      break;
+  }
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (ancestors.has(value)) throw new Error('tool output contains a cycle');
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const list = [];
+      for (let index = 0; index < value.length; index++) {
+        const normalized = jsonValue(value[index], ancestors);
+        list.push(normalized === undefined ? null : normalized);
+      }
+      return list;
+    }
+    if (typeof value.toJSON === 'function') return jsonValue(value.toJSON(), ancestors);
+    const plain = {};
+    for (const [key, item] of Object.entries(value)) {
+      const normalized = jsonValue(item, ancestors);
+      if (normalized !== undefined) plain[key] = normalized;
+    }
+    return plain;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 /** Prompt guidance injected for Git repository sessions. */
