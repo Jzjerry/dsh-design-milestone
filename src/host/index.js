@@ -87,7 +87,7 @@ export function apply(ctx, config = {}) {
   });
 
   ctx.effect(() => {
-    const disposers = createToolDefinitions(service, { version: '0.1.1' }).map((definition) =>
+    const disposers = createToolDefinitions(service, { version: '0.1.2' }).map((definition) =>
       ctx.tools.register(definition),
     );
     return () => {

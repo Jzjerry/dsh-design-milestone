@@ -18,7 +18,7 @@ import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection
 import { buildSchema, loadPreset, metricCatalog, schemaHash, validateSchema } from './schema.js';
 import { sampleAt, sessionSamples } from './telemetry.js';
 
-const PLUGIN_VERSION = '0.1.1';
+const PLUGIN_VERSION = '0.1.2';
 const JOURNAL_DIR = '.dsh/milestone';
 /** Sidecar ref that carries the journal to every clone of the repository. */
 const NOTES_REF = 'milestone';
