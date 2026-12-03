@@ -129,7 +129,7 @@ Default settings are declared in [`cordis.patch.yml`](./cordis.patch.yml) and ca
 
 - **Trend View**: Switch the X-axis between **Commit order** (ordered by Git ancestry with branch-colored edges), **Commit time**, **Cumulative turns**, **Cumulative DSH steps**, **Cumulative tokens**, and **Cumulative Session time**; includes `Lin` / `Log` scales, best-so-far envelope, scroll zoom/pan, and keyboard stepping (`←` / `→` / `Enter` / `Esc`).
 - **Trade-offs View**: 2D multi-objective scatter plot that highlights non-dominated Pareto frontier points, draws commit progression trajectories, and visually distinguishes non-`VERIFIED` hollow rings and red `×` constraint failures.
-- **Archive View**: Switch inline between **Repo** (all sessions in the repository) and **Session** scopes; leads with metric values, goal-colored deltas (Δ), hypotheses, and post-hoc observations while folding hashes, isolation mode, sandbox enforcement, and Session telemetry under provenance details.
+- **Archive View**: Switch inline between **Repo** (all sessions in the repository) and **Session** scopes; leads with metric values, goal-colored deltas (Δ) together with their percentage and multiple (for example `+11.1% · ×1.11`), hypotheses, and post-hoc observations while folding hashes, isolation mode, sandbox enforcement, and Session telemetry under provenance details.
 - **Three Reading Styles & Bilingual UI**: Ships with **Brief**, **Signal desk** (CRT oscilloscope aesthetic), and **Field notes** (fountain-pen lab notebook aesthetic), configurable motion levels, and automatic English / Chinese localization following the DSH client locale.
 
 ### 5. Git Notes Dual-Track Sync

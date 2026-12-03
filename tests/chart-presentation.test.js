@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { branchColor, branchEdges, commitColumns, comparableDelta, cueDuration, metricEpochs, observeChartTheme, sessionColor, topoOrder, trajectoryLinks } from '../src/shared/chart-presentation.js';
+import { branchColor, branchEdges, changeOf, changeText, commitColumns, comparableDelta, cueDuration, formatFactor, metricEpochs, observeChartTheme, relativeText, sessionColor, topoOrder, trajectoryLinks } from '../src/shared/chart-presentation.js';
 
 test('a parent is plotted before its children whatever the input order is', () => {
   const mk = (id, parents, branch = 'main') => ({ record: { commit_id: id, parents, branch, committed_at: '2026-01-01T00:00:00Z' } });
@@ -254,4 +254,43 @@ test('buildCandles derives DAG-aware OHLC bars, intra-commit wicks, epoch resets
 
   const ma = movingAverage(points, 3, [true, true, true, false, false]);
   assert.deepEqual(ma, [null, null, null, null, 105]);
+});
+
+test('a relative change carries the percentage and, against a positive base, the multiple', () => {
+  const up = changeOf(120, 1080);
+  assert.equal(up.percent, (120 / 1080) * 100);
+  assert.equal(up.factor, 1 + 120 / 1080);
+  assert.equal(relativeText(up), '+11.1% · ×1.11');
+
+  // A negative reference keeps the sign of the movement: −10 → −4 is growth.
+  const grown = changeOf(6, -10);
+  assert.equal(grown.percent, 60);
+  assert.equal(grown.factor, null);
+  assert.equal(relativeText(grown), '+60.0%');
+});
+
+test('a zero or unknown reference reports only the absolute change', () => {
+  for (const base of [0, null, undefined, Number.NaN, '10']) {
+    assert.deepEqual(changeOf(5, base), { delta: 5, percent: null, factor: null });
+    assert.equal(relativeText(changeOf(5, base)), '');
+    assert.equal(changeText(5, base), '');
+  }
+  assert.equal(changeOf(Number.NaN, 10), null);
+  assert.equal(changeOf(undefined, 10), null);
+});
+
+test('the multiple is written compactly and refuses ratios that cannot be read', () => {
+  assert.equal(formatFactor(1), '×1');
+  assert.equal(formatFactor(1.1), '×1.1');
+  assert.equal(formatFactor(1.126), '×1.13');
+  assert.equal(formatFactor(0.5), '×0.5');
+  assert.equal(formatFactor(12.34), '×12.3');
+  assert.equal(formatFactor(1234), '×1234');
+  assert.equal(formatFactor(100), '×100');
+  for (const bad of [0, -1, null, undefined, Number.NaN]) assert.equal(formatFactor(bad), '');
+});
+
+test('a complete change phrase keeps the sign and both relative forms', () => {
+  assert.equal(changeText(120, 1080), '+120 · +11.1% · ×1.11');
+  assert.equal(changeText(-120, 1080), '−120 · −11.1% · ×0.89');
 });

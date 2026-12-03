@@ -1,5 +1,5 @@
 import { COMMIT_KEY, axisOptions, axisValue, buildScatter, buildSeries, formatTick, groupBySession, logApplicable, pickScatterAxes, previousPoints, shortCommit } from './chart-math.js';
-import { bestSoFar, branchColor, branchEdges, buildCandles, buildVolumes, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, formatPercent, frontier2d, idealCorner, metricEpochs, movingAverage, observeChartTheme, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
+import { bestSoFar, branchColor, branchEdges, buildCandles, buildVolumes, changeOf, commitColumns, comparableDelta, cueDuration, deltaTone, eligibleRecord, formatFactor, formatPercent, frontier2d, idealCorner, metricEpochs, movingAverage, observeChartTheme, relativeText, sessionSwatch, topoOrder, trajectoryLinks } from './chart-presentation.js';
 import { buildAnimScene } from './anim-scene.js';
 import { createAnimPlayer } from './anim-player.js';
 import { overlayPlugin, withAlpha } from './plot-draw.js';
@@ -310,8 +310,13 @@ export function createPlot(React, ChartJS) {
                   const dy = before?.dy;
                   const tone = deltaTone(dy, goalY);
                   const candle = isMarketLine ? candles[item.dataIndex] : null;
-                  const pct = candle ? formatPercent(candle.pct) : '';
-                  const deltaPart = dy === null || dy === undefined ? value : `${value}   ${toneArrow[tone]} ${signed(dy)}${pct ? ` (${pct})` : ''} ${t('chart.since')} ${shortCommit(before.point.record)}`;
+                  // The relative size is measured against the point the delta is
+                  // measured from, so it always agrees with the arrow beside it.
+                  const base = typeof item.raw?.y === 'number' && typeof dy === 'number' ? item.raw.y - dy : null;
+                  const relative = relativeText(changeOf(dy, base));
+                  const deltaPart = dy === null || dy === undefined
+                    ? value
+                    : `${value}   ${toneArrow[tone]} ${signed(dy)}${relative ? ` (${relative})` : ''} ${t('chart.since')} ${shortCommit(before.point.record)}`;
                   lines.push(deltaPart);
                   if (candle && candle.high !== candle.low) {
                     lines.push(`O ${formatValue(candle.open)} · H ${formatValue(candle.high)} · L ${formatValue(candle.low)} · C ${formatValue(candle.close)}`);
@@ -414,11 +419,19 @@ export function createPlot(React, ChartJS) {
     const dX = isScatter && before?.dx != null ? { delta: before.dx, record: before.point.record, base: before.point.x } : null;
     const readX = currentPoint ? currentPoint.x : current ? axisValue(current, xMeta) : null;
     const readY = currentPoint ? currentPoint.y : current?.values?.[activeY] ?? null;
-    const pctOf = (d) => (skin === 'market' && d && typeof d.base === 'number' && d.base !== 0 ? formatPercent((d.delta / Math.abs(d.base)) * 100) : '');
+    const pctOf = (d) => {
+      const change = d ? changeOf(d.delta, d.base) : null;
+      return change && change.percent !== null ? formatPercent(change.percent) : '';
+    };
+    const factorOf = (d) => {
+      const change = d ? changeOf(d.delta, d.base) : null;
+      return change ? formatFactor(change.factor) : '';
+    };
     const deltaChip = (d, goal) => {
       if (!d) return null;
-      const pct = pctOf(d);
-      return h('span', { className: 'ms-delta', 'data-tone': deltaTone(d.delta, goal), title: `${t('chart.since')} ${hash(d.record)}` },
+      const pct = pctOf(d), factor = factorOf(d);
+      const title = [`${t('chart.since')} ${hash(d.record)}${factor ? ` · ${factor}` : ''}`].join('');
+      return h('span', { className: 'ms-delta', 'data-tone': deltaTone(d.delta, goal), title },
         h('i', { 'aria-hidden': true }, toneArrow[deltaTone(d.delta, goal)]), ' ', signed(d.delta), pct ? ` (${pct})` : '', h('small', null, ` ${t('chart.since')} ${hash(d.record)}`));
     };
     const meter = (channel, meta, value, d, goal) => h('div', { className: 'ms-meter', 'data-ch': channel },

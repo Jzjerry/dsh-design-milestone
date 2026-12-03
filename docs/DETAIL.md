@@ -17,7 +17,9 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
 - `milestone_relock_baseline` adopts changes to the current schema or protected
   evaluation files as a new baseline after explicit human approval (prompted via
   DSH's session approval card when invoked by an Agent, or triggered directly via
-  `POST /api/milestone/relock`). It preserves the full journal, publishes it to
+  `POST /api/milestone/relock`). A Session whose approval policy is `never` is
+  never prompted: the request fails closed and says why, and the human can still
+  relock through the panel route. It preserves the full journal, publishes it to
   Git notes immediately, and never changes an existing record's trust level.
 - `milestone_stage_metrics` calibrates, adds, or updates metric and constraint
   definitions (`raw_metrics`, `derived_metrics`, `categories`, `add_constraints`,

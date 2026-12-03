@@ -247,3 +247,45 @@ test('host governance approval integrates with DSH userQuestions and approval se
     await fs.rm(nonGitDir, { recursive: true, force: true });
   }
 });
+
+test('an approval policy of never refuses a rule change without prompting the human', async () => {
+  const repo = await makeRepo();
+  const asked = [];
+  const policies = [];
+  const { ctx, toolDefs } = mockContext(repo.root, {
+    userQuestions: {
+      async ask(request) {
+        asked.push(request);
+        return { answers: [] };
+      },
+    },
+    approval: {
+      effectivePolicy(session) {
+        policies.push(session);
+        return 'never';
+      },
+    },
+  });
+  const service = apply(ctx, { autoInitOnAgentCreate: false });
+  const agent = { id: 'never_agent', session: { id: 'never_session' } };
+  const init = await service.initProject({ preset: 'code_stats' }, { agent });
+  await repo.git('add', '-A');
+  await repo.git('commit', '-m', 'add eval');
+  await service.runEval({ hypothesis: 'baseline' }, { agent, sessionId: agent.id });
+
+  const stageTool = toolDefs.get('milestone_stage_metrics');
+  await assert.rejects(
+    () => stageTool.execute(
+      {
+        expected_baseline_id: init.baseline_id,
+        reason: 'Change an existing objective direction',
+        raw_metrics: { total_loc: { goal: 'maximize' } },
+      },
+      { agent, callId: 'call_never' },
+    ),
+    /approval policy: never/,
+  );
+  assert.equal(asked.length, 0);
+  assert.equal(policies.length, 1);
+  assert.strictEqual(policies[0], agent.session);
+});

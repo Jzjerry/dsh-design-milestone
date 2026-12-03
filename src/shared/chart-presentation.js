@@ -352,3 +352,50 @@ export function formatPercent(pct) {
   const num = abs >= 100 ? abs.toFixed(0) : abs >= 10 ? abs.toFixed(1) : abs.toFixed(2);
   return `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${num}%`;
 }
+
+/**
+ * Relative size of a measured change: the percentage of the reference value and,
+ * when the reference is positive, the new/old multiple.
+ *
+ * The percentage divides by `|base|` so its sign always follows the movement
+ * (a metric improving from −10 to −4 reads +60%, not −60%). A zero or unknown
+ * reference has no meaningful relative size, and a multiple is only reported
+ * against a positive reference because "×0.5" on a negative base would describe
+ * a halved magnitude while the arrow says the value grew.
+ *
+ * @param {number} delta absolute change (new − old)
+ * @param {number | null | undefined} base the reference value
+ * @returns {{ delta: number, percent: number | null, factor: number | null } | null}
+ */
+export function changeOf(delta, base) {
+  if (typeof delta !== 'number' || !Number.isFinite(delta)) return null;
+  if (typeof base !== 'number' || !Number.isFinite(base) || base === 0) {
+    return { delta, percent: null, factor: null };
+  }
+  return {
+    delta,
+    percent: (delta / Math.abs(base)) * 100,
+    factor: base > 0 ? (base + delta) / base : null,
+  };
+}
+
+/** Render a new/old multiple as `×1.12`; unusable ratios render as ''. */
+export function formatFactor(factor) {
+  if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) return '';
+  const digits = factor >= 100 ? 0 : factor >= 10 ? 1 : 2;
+  const text = factor.toFixed(digits).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return `×${text}`;
+}
+
+/** One compact phrase for a change: `+11.1% · ×1.11`, or '' when it has no relative size. */
+export function relativeText(change) {
+  if (!change) return '';
+  return [formatPercent(change.percent), formatFactor(change.factor)].filter(Boolean).join(' · ');
+}
+
+/** The delta and its relative size, for places that show both. */
+export function changeText(delta, base) {
+  const change = changeOf(delta, base);
+  const relative = relativeText(change);
+  return relative ? `${delta > 0 ? '+' : delta < 0 ? '−' : '±'}${Math.abs(delta)} · ${relative}` : '';
+}

@@ -1,4 +1,4 @@
-import { comparableDelta, deltaTone, formatPercent } from './chart-presentation.js';
+import { changeOf, comparableDelta, deltaTone, relativeText } from './chart-presentation.js';
 import { metricDefinitionKey } from './pareto.js';
 
 const HAND = `"Segoe Print","Bradley Hand","Chalkboard SE","Comic Neue","Comic Sans MS","Kalam","Caveat",cursive`;
@@ -25,7 +25,8 @@ const copy = {
   back: ['← Back to search results', '← 返回筛选结果'],
   runs: ['Primary', '主指标'], notebook: ['Experiment logbook', '实验记录簿'], untitled: ['No commit summary', '无提交摘要'],
   located: ['Located', '已定位'], check: ['Unchecked', '未知'], log: ['Capture buffer', '采样缓存'],
-  tape: ['Trade tape', '逐笔记录'],
+  tape: ['Trade tape', '逐笔记录'], vs: ['vs {base}', '相对 {base}'],
+  relative: ['Change from {base}: {relative}', '相对 {base} 的变化：{relative}'],
 };
 const dictionary = (i) => Object.fromEntries(Object.entries(copy).map(([k, v]) => [`archive.${k}`, v[i]]));
 export const archiveLabels = { en: dictionary(0), 'zh-CN': dictionary(1) };
@@ -59,6 +60,7 @@ export const archiveCss = `
 .ms-archive .arc-delta { font:650 10px/1.3 ${MONO}; padding:1px 4px; border-radius:4px; color:var(--ms-muted); }
 .ms-archive .arc-delta[data-tone=good] { color:var(--arc-good); background:color-mix(in srgb,var(--arc-good) 13%,transparent); }
 .ms-archive .arc-delta[data-tone=bad] { color:var(--arc-bad); background:color-mix(in srgb,var(--arc-bad) 13%,transparent); }
+.ms-archive .arc-rel { margin-inline-start:3px; font:600 9.5px/1.3 ${MONO}; opacity:.85; white-space:nowrap; }
 .ms-archive .arc-star { color:var(--arc-accent); font-size:11px; font-weight:700; }
 .ms-archive .arc-pill { padding:0 5px; border-radius:4px; font:650 9.5px/1.5 ${MONO}; border:1px solid currentColor; color:var(--ms-muted); }
 .ms-archive .arc-pill[data-tone=bad] { color:var(--arc-bad); }
@@ -357,10 +359,17 @@ export function createRecordArchive(React) {
             const info = metricLabel(k);
             const v = r.values?.[k];
             const d = deltaFor(r, k, info.goalDir);
+            const rel = d ? changeOf(d.delta, d.base) : null;
+            const relText = relativeText(rel);
             return h('div', { key: k, className: 'arc-mrow', role: 'row', 'data-tone': d?.tone },
               h('span', { className: 'arc-mname', role: 'cell', title: info.text }, info.text, info.unit && h('small', null, `(${info.unit})`), info.goal && h('small', null, info.goal)),
               h('span', { className: 'arc-mval', role: 'cell' }, fmtNum(v)),
-              h('span', { className: 'arc-delta', role: 'cell', 'data-tone': d?.tone || 'none' }, d ? `${toneArrow[d.tone]} ${fmtSigned(d.delta)}` : '—'));
+              h('span', {
+                className: 'arc-delta', role: 'cell', 'data-tone': d?.tone || 'none',
+                ...(relText ? { title: label('relative', { base: fmtNum(d.base), relative: relText }) } : {}),
+              },
+                d ? `${toneArrow[d.tone]} ${fmtSigned(d.delta)}` : '—',
+                relText && h('small', { className: 'arc-rel' }, ` ${relText}`)));
           })),
         ...['hypothesis', 'observation'].filter(k => r[k]).map(k =>
           h('div', { key: k, className: 'arc-note-box' }, h('strong', null, label(k)), h('p', { className: 'arc-note' }, r[k]))),
@@ -405,8 +414,8 @@ export function createRecordArchive(React) {
       const hasPareto = rows.some(r => frontier?.has(r.record_id));
       const pVal = primary ? head.values?.[primary.name] : null;
       const pDelta = primary ? deltaFor(head, primary.name, primary.goal || 'none') : null;
-      const pPct = skin === 'market' && pDelta && typeof pDelta.base === 'number' && pDelta.base !== 0
-        ? formatPercent((pDelta.delta / Math.abs(pDelta.base)) * 100) : '';
+      const pRel = pDelta ? changeOf(pDelta.delta, pDelta.base) : null;
+      const pRelText = relativeText(pRel);
       return h('div', { key: k, className: 'arc-group', 'data-tone': pDelta?.tone },
         button({
           className: 'arc-heading', 'data-arc-focus': `group:${k}`, 'aria-expanded': open,
@@ -420,7 +429,12 @@ export function createRecordArchive(React) {
           h('span', { className: 'arc-title', title }, title),
           h('span', { className: 'arc-right' },
             typeof pVal === 'number' && h('span', { className: 'arc-val' }, fmtNum(pVal)),
-            pDelta && pDelta.delta !== 0 && h('span', { className: 'arc-delta', 'data-tone': pDelta.tone }, pPct || `${toneArrow[pDelta.tone]}${fmtSigned(pDelta.delta)}`),
+            pDelta && pDelta.delta !== 0 && h('span', {
+              className: 'arc-delta', 'data-tone': pDelta.tone,
+              ...(pRelText ? { title: label('relative', { base: fmtNum(pDelta.base), relative: pRelText }) } : {}),
+            },
+              `${toneArrow[pDelta.tone]}${fmtSigned(pDelta.delta)}`,
+              pRelText && h('small', { className: 'arc-rel' }, ` ${pRelText}`)),
             hasPareto && h('span', { className: 'arc-star', title: 'Pareto' }, '★'),
             state === 'fail' ? h('span', { className: 'arc-pill', 'data-tone': 'bad' }, '×')
               : skin === 'lab' && state === 'pass' ? h('span', { className: 'arc-pill', 'data-tone': 'good' }, '✓') : null,

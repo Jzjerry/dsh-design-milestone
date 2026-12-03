@@ -163,6 +163,20 @@ export function apply(ctx, config = {}) {
 async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, reason, summary, detail }) {
   if (!agent) return { approved: false, reason: 'Governance approval requires an active Session agent.' };
 
+  const approval = ctx.get('approval');
+  // A Session whose approval policy is `never` must not be prompted at all: the
+  // decision can only be a refusal, so asking would just be a question the human
+  // has already opted out of.
+  const policy = typeof approval?.effectivePolicy === 'function' && agent.session
+    ? approval.effectivePolicy(agent.session)
+    : null;
+  if (policy === 'never') {
+    return {
+      approved: false,
+      reason: 'Approval prompts are disabled in this Session (approval policy: never); no baseline rule was changed.',
+    };
+  }
+
   const userQuestions = ctx.get('userQuestions');
   let questionError;
   if (userQuestions?.ask) {
@@ -211,7 +225,6 @@ async function requestGovernanceApproval(ctx, { kind, agent, callId, signal, rea
     }
   }
 
-  const approval = ctx.get('approval');
   if (approval?.request) {
     try {
       const outcome = await approval.request({
