@@ -67,6 +67,10 @@ test('init tool returns lossless JSON when no template is installed', async () =
   assert.equal(result.preset, 'gpu_kernel');
   assert.equal(Object.hasOwn(result, 'template_warning'), false);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+  await assert.rejects(() => service.relockBaseline({
+    expectedBaselineId: result.baseline_id, editableTests: true, reason: 'Attempt to migrate a GPU project',
+  }, { agent: AGENT }), /requires the standard code_stats evaluator/);
+  assert.ok(service.protectionDenial(AGENT, 'edit', { file_path: 'tests/golden/reference.json' }));
 });
 
 test('hosted runs pass interpreter flags and ignore generated Git-ignored caches, not tracked files', async () => {
@@ -463,8 +467,10 @@ test('the protection guard denies baseline writes and allows source edits', asyn
   assert.equal(service.protectionDenial(AGENT, 'read', { file_path: '.dsh/milestone/records.jsonl' }), undefined);
   assert.equal(service.protectionDenial(AGENT, 'glob', { path: '.dsh/milestone/runs' }), undefined);
   assert.equal(service.protectionDenial(undefined, 'cordis_inspect_list', {}), undefined);
-  // The preset protects `tests/**`, so a test file is a baseline file too.
-  assert.ok(service.protectionDenial(AGENT, 'write', { file_path: 'tests/unit.test.js' }));
+  assert.equal(service.protectionDenial(AGENT, 'write', { file_path: 'tests/unit.test.js' }), undefined);
+  assert.equal(service.protectionDenial(AGENT, 'apply_patch', {
+    input: '*** Begin Patch\n*** Update File: src/app.js\n@@\n-old\n+new\n*** Add File: tests/app.test.js\n+test\n*** End Patch\n',
+  }), undefined);
   assert.ok(service.protectionDenial(AGENT, 'edit', { file_path: '.dsh/milestone/schema.json' }));
   assert.ok(service.protectionDenial(AGENT, 'delete_file', { path: 'scripts/milestone/eval.mjs' }));
   assert.ok(service.protectionDenial(AGENT, 'write', { path: path.join(repo.root, 'scripts/milestone/eval.mjs') }));
@@ -477,6 +483,65 @@ test('the protection guard denies baseline writes and allows source edits', asyn
   assert.equal(service.protectionDenial(AGENT, 'apply_patch', {
     input: '*** Begin Patch\n*** Update File: src/app.js\n@@\n-old\n+new\n*** End Patch\n',
   }), undefined);
+});
+
+test('code_stats measures the committed tests without treating test edits as baseline drift', async () => {
+  const { repo, service } = await setup();
+  const init = await initWithTemplate(repo, service);
+  const file = 'tests/unit.test.js';
+  for (const pass of [false, true]) {
+    await repo.write(file, `require('node:assert').ok(${pass});\n`);
+    const { record } = await service.runEval({
+      hypothesis: 'Measure the current test suite', commitPaths: [file], commitMessage: `Test pass: ${pass}`,
+    }, { agent: AGENT });
+    assert.equal(record.baseline_id, init.baseline_id);
+    assert.equal(record.trust_level, 'VERIFIED');
+    assert.equal(record.values.test_pass_rate, Number(pass));
+    assert.equal(record.constraints_passed, pass);
+    assert.deepEqual(record.failed_constraints, pass ? [] : ['tests_green']);
+  }
+});
+
+test('legacy code_stats migration requires review and retains narrower test protection', async () => {
+  const { repo, service } = await setup();
+  const agent = AGENT;
+  const entry = 'scripts/milestone/eval.mjs';
+  const protected_files = [entry, 'tests/**', 'tests/golden/**'];
+  await repo.write('tests/unit.test.js', '// original');
+  const init = await service.initProject({ preset: 'code_stats', overrides: { eval_pipeline: { protected_files } } }, { agent });
+  const other = { id: 'other' };
+  await service.projectState(other);
+  const denied = (file_path) => service.protectionDenial(other, 'edit', { file_path });
+  const tools = new Map(createToolDefinitions(service).map(tool => [tool.name, tool]));
+  const history = tools.get('milestone_query_and_branch');
+  const value = await history.execute({ action: 'query_history' }, { agent });
+  assert.ok(history.output.render({}, value)[0].text.includes(init.baseline_id));
+  const migrate = () => tools.get('milestone_relock_baseline').execute({
+    expected_baseline_id: value.baseline_id, editable_tests: true, reason: 'Develop tests alongside the implementation',
+  }, { agent });
+  assert.ok(denied('tests/unit.test.js'));
+  await assert.rejects(migrate, /APPROVAL_REQUIRED/);
+  assert.deepEqual((await service.projectState(agent)).schema.eval_pipeline.protected_files, protected_files);
+  service.confirmGovernance = async () => {
+    await repo.write('tests/unit.test.js', '// drift');
+    return { approved: true };
+  };
+  await assert.rejects(migrate, /changed during approval/);
+  await assert.rejects(migrate, /baseline drift/);
+  await repo.write('tests/unit.test.js', '// original');
+  service.confirmGovernance = async ({ summary }) => {
+    assert.match(summary.en, /remove tests\/\*\*/);
+    return { approved: true };
+  };
+  const result = await migrate();
+  assert.notEqual(result.baseline_id, init.baseline_id);
+  assert.deepEqual(result.protected_files, [entry, 'tests/golden/**']);
+  assert.equal(denied('tests/unit.test.js'), undefined);
+  assert.ok(denied('tests/golden/reference.json'));
+  assert.ok(denied(entry));
+  const { schema, index } = await service.projectState(agent);
+  assert.deepEqual(index.baselines[0].protected_files, protected_files);
+  assert.equal((await service.environmentFingerprint(repo.root, schema)).hash, result.eval_env_hash);
 });
 
 test('sandboxed runs use a self-contained clone with local Git metadata', async () => {

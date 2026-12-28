@@ -49,7 +49,7 @@
 - 受保护脚本改动并提交后，后续记录降级为 `TAINTED` 且被 Pareto 排除。
 - 存在未提交改动时同样降级为 `TAINTED`。
 - 评测进程非零退出时不产生记录，只留下失败的 `run.finished`。
-- 写保护 guard 拒绝 `scripts/milestone/eval.mjs`、`tests/**`、`.dsh/milestone/**`（本项目已改为只保护评测脚本，见下）。
+- `code_stats` 默认保护 `scripts/milestone/eval.mjs` 和 `.dsh/milestone/**`，普通测试可编辑；旧项目显式迁移前仍遵循原有保护配置。
 - 公式引擎拒绝 `constructor.constructor(...)`、`process.exit`、`__proto__` 等内容。
 
 ## 4. 已修复的集成问题与剩余风险

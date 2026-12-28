@@ -124,6 +124,18 @@ test('the registered DSH guard returns undefined for allowed and agent-less call
   assert.match(denied, /protected baseline file/);
 });
 
+test('Milestone permits direct reporting without treating local numbers as recorded results', () => {
+  const { ctx, getPromptSection, getGuard } = mockContext('/');
+  const service = apply(ctx, { autoInit: false });
+  const agent = { id: 'reporting' };
+  service.cacheMatcher(agent, '/', { eval_pipeline: { protected_files: ['tests/**'] } });
+  const prompt = getPromptSection().text({ agent });
+  assert.match(prompt, /Report data directly.*without starting or waiting for Milestone/);
+  assert.match(prompt, /Only attribute values to Milestone when backed by its records/);
+  assert.doesNotMatch(prompt, /Do not report metric numbers/i);
+  assert.equal(getGuard()({ agent, name: 'progress_update', arguments: { message: 'Local tests: 9/10 passed' } }), undefined);
+});
+
 test('panel routes mount when Connection appears and clean up when it goes away', async () => {
   const repo = await makeRepo();
   const { ctx, injections } = mockContext(repo.root);
@@ -159,6 +171,7 @@ test('a new Agent in an uninitialised repository receives the default metrics', 
 
   const schema = JSON.parse(await fs.readFile(path.join(repo.root, '.dsh/milestone/schema.json'), 'utf8'));
   assert.equal(schema.preset, 'code_stats');
+  assert.deepEqual(schema.eval_pipeline.protected_files, ['scripts/milestone/eval.mjs']);
   assert.ok(Object.hasOwn(schema.raw_metrics, 'total_loc'));
   assert.ok(await fs.stat(path.join(repo.root, 'scripts/milestone/eval.mjs')));
 });

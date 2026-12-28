@@ -18,7 +18,7 @@ import { buildMatcher, isDetailTool, isProtected, targetsOf } from './protection
 import { buildSchema, loadPreset, metricCatalog, schemaHash, validateSchema } from './schema.js';
 import { sampleAt, sessionSamples } from './telemetry.js';
 
-const PLUGIN_VERSION = '0.1.2';
+const PLUGIN_VERSION = '0.1.3';
 const JOURNAL_DIR = '.dsh/milestone';
 /** Sidecar ref that carries the journal to every clone of the repository. */
 const NOTES_REF = 'milestone';
@@ -478,7 +478,7 @@ export class MilestoneService {
    * Lock the current schema and protected files as a new baseline. Existing
    * records and baseline events stay immutable.
    *
-   * @param {{ expectedBaselineId: string, reason: string }} args
+   * @param {{ expectedBaselineId: string, reason: string, editableTests?: boolean }} args
    * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal, governanceOverride?: Record<string, any> }} options
    */
   async relockBaseline(args, options = {}) {
@@ -495,7 +495,7 @@ export class MilestoneService {
    * locks it inside one critical section. Callers must already hold the
    * repository lock, so this method never acquires it again.
    *
-   * @param {{ expectedBaselineId: string, reason: string }} args
+   * @param {{ expectedBaselineId: string, reason: string, editableTests?: boolean }} args
    * @param {{ agent: unknown, actor?: 'agent' | 'human' | 'system', callId?: string, signal?: AbortSignal, governanceOverride?: Record<string, any> }} options
    */
   async relockBaselineLocked(args, { agent, actor = 'system', callId, signal, governanceOverride } = {}) {
@@ -516,9 +516,14 @@ export class MilestoneService {
       });
     }
 
-    // Deliberately read only the existing on-disk state. This operation cannot
-    // author extractor rules, constraints, metrics or pipeline commands.
-    const schema = await this.readSchema(context.dir);
+    // A normal relock adopts on-disk changes. The opt-in migration instead
+    // starts from an intact baseline and removes only the old blanket rule.
+    const current = await this.readSchema(context.dir);
+    const migrate = args.editableTests === true;
+    const schema = migrate ? withEditableTests(current) : current;
+    if (migrate && (await this.environmentFingerprint(context.git.root, current)).hash !== index.baseline.eval_env_hash) {
+      fail(ErrorCode.INVALID_ARGUMENT, 'Resolve existing baseline drift before removing the tests/** lock');
+    }
     const env = await this.environmentFingerprint(context.git.root, schema);
     if (env.hash === index.baseline.eval_env_hash) {
       fail(ErrorCode.INVALID_ARGUMENT, 'The schema and protected files already match the active baseline');
@@ -533,9 +538,11 @@ export class MilestoneService {
     let governance = governanceOverride;
     if (!governance) {
       if (actor === 'agent') {
-        const changedSummary = changedMetrics.length
-          ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
-          : 'protected evaluation files or pipeline fingerprint changed on disk';
+        const changedSummary = migrate
+          ? 'remove tests/** from write protection and the baseline fingerprint'
+          : changedMetrics.length
+            ? `metrics changed: ${changedMetrics.map((m) => `${m.name} (${m.change})`).join(', ')}`
+            : 'protected evaluation files or pipeline fingerprint changed on disk';
         const decision = await this.requireGovernanceApproval({
           kind: 'relock_baseline',
           agent,
@@ -544,7 +551,9 @@ export class MilestoneService {
           reason,
           summary: {
             en: `Approve relocking Milestone baseline (${changedSummary})?`,
-            zh: `是否批准重新锁定 Milestone 评测基线（${changedSummary}）？`,
+            zh: migrate
+              ? '是否将 tests/** 移出写保护和基线指纹，保留其他保护规则并建立新基线？'
+              : `是否批准重新锁定 Milestone 评测基线（${changedSummary}）？`,
           },
           detail: [
             `### Baseline relock request`,
@@ -567,6 +576,15 @@ export class MilestoneService {
 
     const baselineId = `bl_${randomUUID().slice(0, 8)}`;
     const head = await this.headOrNull(context.git);
+    const schemaFile = path.join(context.dir, 'schema.json');
+    if (migrate) {
+      // Recheck the full old fingerprint (including tests) after approval.
+      const onDisk = await this.readSchema(context.dir);
+      if ((await this.environmentFingerprint(context.git.root, onDisk)).hash !== index.baseline.eval_env_hash) {
+        fail(ErrorCode.INVALID_ARGUMENT, 'Evaluation rules changed during approval; inspect the baseline and retry');
+      }
+      await writeFileAtomic(this.fs, schemaFile, `${JSON.stringify(schema, null, 2)}\n`);
+    }
     await context.journal.append('baseline.locked', {
       baseline_id: baselineId,
       previous_baseline_id: index.baseline.baseline_id,
@@ -578,6 +596,9 @@ export class MilestoneService {
       changed_metrics: changedMetrics,
       governance,
       reason,
+    }).catch(async (error) => {
+      if (migrate) await writeFileAtomic(this.fs, schemaFile, `${JSON.stringify(current, null, 2)}\n`);
+      throw error;
     });
     this.cacheMatcher(agent, context.git.root, schema);
 
@@ -1683,6 +1704,19 @@ export class MilestoneService {
   maxOutput() {
     return this.config.maxOutputBytes ?? 262_144;
   }
+}
+
+function withEditableTests(schema) {
+  const pipeline = schema.eval_pipeline;
+  const entry = 'scripts/milestone/eval.mjs';
+  if (schema.preset !== 'code_stats' || pipeline.executable !== 'node' || pipeline.cwd !== '.' || pipelineEntry(pipeline) !== entry ||
+      !pipeline.protected_files.includes(entry) || !pipeline.protected_files.includes('tests/**')) {
+    fail(ErrorCode.INVALID_ARGUMENT, 'editable_tests requires the standard code_stats evaluator and a tests/** lock');
+  }
+  return validateSchema({
+    ...schema,
+    eval_pipeline: { ...pipeline, protected_files: pipeline.protected_files.filter((file) => file !== 'tests/**') },
+  });
 }
 
 function pipelineEntry({ args }) {

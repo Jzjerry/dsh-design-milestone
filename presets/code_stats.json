@@ -11,8 +11,7 @@
     "timeout_sec": 300,
     "use_worktree": true,
     "protected_files": [
-      "scripts/milestone/eval.mjs",
-      "tests/**"
+      "scripts/milestone/eval.mjs"
     ],
     "clean": [
       ".dsh/milestone/eval-out"

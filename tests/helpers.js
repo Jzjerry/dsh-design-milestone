@@ -8,12 +8,15 @@ import path from 'node:path';
  * so the engine can be tested without a live Harness.
  */
 export function makeExec() {
+  // A hosted `node --test` is a separate suite. Inheriting the outer runner's
+  // marker makes Node skip discovery and exit successfully even for failing tests.
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
   return async (argv, { cwd, timeoutMs, signal } = {}) =>
     new Promise((resolve) => {
       execFile(
         argv[0],
         argv.slice(1),
-        { cwd, timeout: timeoutMs, signal, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' },
+        { cwd, env, timeout: timeoutMs, signal, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' },
         (error, stdout, stderr) => {
           const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
           resolve({ code, stdout: stdout ?? '', stderr: stderr ?? '', timedOut: error?.killed === true });

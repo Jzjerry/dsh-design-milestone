@@ -5,7 +5,8 @@ a Git commit, runs the declared pipeline in an isolated checkout, extracts the
 metrics with deterministic parsers, and appends one immutable record to
 `.dsh/milestone/records.jsonl`.
 
-The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
+The Agent can report local results and estimates directly, with their sources,
+without waiting for Milestone. Only recorded scores must come from evaluation artifacts.
 
 ## What this version does
 
@@ -53,8 +54,9 @@ The Agent never supplies a metric value. Tools accept a hypothesis, not numbers.
 
 A write guard (`ctx.tools.guard`) rejects direct tool edits—including `write`,
 `edit`, `delete_file`, `move_file`, and multi-file `apply_patch` diffs—targeting
-the pipeline entry point, `tests/**` and `.dsh/milestone/**` for presets that
-declare them.
+`.dsh/milestone/**` and the paths declared in `eval_pipeline.protected_files`.
+New `code_stats` projects protect the evaluator, not ordinary tests. Each run
+measures its own commit's suite; failed tests still violate `tests_green`.
 
 ## Trust tiers
 
@@ -142,6 +144,8 @@ Every reading style exposes the same three-tier hierarchy:
   sample projects are not implemented yet.
 - A run that is interrupted by a Host restart stays `running` in the log until a
   later reconciliation marks it.
-- `milestone_init_project` refuses to run twice. Relocking adopts the existing
-  on-disk state only; it is not an editor for evaluation rules and should only
-  follow an explicit human review.
+- `milestone_init_project` refuses to run twice. Relocking normally adopts the
+  on-disk state. For an intact legacy `code_stats` baseline with the standard
+  evaluator, `milestone_relock_baseline` also accepts `editable_tests: true`
+  to remove only the blanket `tests/**` rule under the session approval policy.
+  Explicit narrower protections and previous records remain intact.

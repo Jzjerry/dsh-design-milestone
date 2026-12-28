@@ -29,7 +29,7 @@ When iterating with a Coding Agent over dozens of rounds, a common frustration q
 **dsh-design-milestone** solves this with a straightforward idea—turn every Git commit into a **real, comparable, and traceable milestone**:
 
 - **Make progress visible**: After each evaluated commit, key metrics are plotted automatically as trend lines and multi-objective trade-off charts in the DSH sidebar—so you can tell at a glance whether you are moving forward or spinning in circles.
-- **Make numbers trustworthy**: The Agent writes code and states its `hypothesis`, **never hand-entering scores**. The plugin runs the evaluation pipeline in an isolated checkout, reads numbers directly from real artifacts, and guards benchmarks and test files against tampering.
+- **Separate reporting from recording**: The Agent can report local tests, logs, calculations or estimates directly, with their source, without starting or waiting for Milestone. Only recorded scores must come from evaluation artifacts, never manual entry.
 - **Never lose your footing**: Every measurement is anchored to a Git commit (stored in `.dsh/milestone/` and synced via `refs/notes/milestone` without altering commit hashes). If an idea hits a dead end, you can branch straight off the best historical milestone and try a new direction.
 
 ### What Can You Track? (From Simple to Complex)
@@ -103,6 +103,8 @@ Default settings are declared in [`cordis.patch.yml`](./cordis.patch.yml) and ca
   Set `eval_pipeline.confine: false` as a last-resort escape hatch (non-Linux or unusual drivers); the record then reports `sandbox_enforcement: none`.
 - **Protected Directory Fingerprints**: A directory glob such as `common/**` skips files that are both untracked and Git-ignored, such as `__pycache__`. Tracked and explicitly listed files are still checked. If an old baseline included ignored files, review the difference and relock it without deleting history.
 - **Tool-Level Write Guard**: Uses `ctx.tools.guard` to reject `write`, `edit`, `delete_file`, `move_file`, and multi-file `apply_patch` edits targeting `.dsh/milestone/**` and protected baseline files (evaluation scripts, constraints, testbenches, benchmarks).
+- **Editable tests**: New `code_stats` projects protect the evaluator, not `tests/**`. Committed test edits do not cause baseline drift. Failures still violate `tests_green`. Results cover that commit's suite; to freeze fixtures, explicitly include `tests/golden/**` alongside the evaluator in `eval_pipeline.protected_files`.
+- **Existing projects**: Before editing a locked suite with the standard `code_stats` evaluator, get the active baseline ID from `query_history`. Call `milestone_relock_baseline` with `expected_baseline_id`, `reason` and `editable_tests: true`. This requires an intact baseline and follows session approval policy. It removes only the blanket `tests/**` rule under a new baseline, preserving other protections and history.
 - **Trust Tiers**:
   - **`VERIFIED`**: Hosted isolated run, clean pinned commit, environment and schema hashes identical to the locked baseline, and all declared metrics extracted.
   - **`TAINTED`**: Protected files, pipeline, or schema drifted from the baseline, unrelated dirty paths existed at pin time, or a metric failed to extract. Tainted and hard-constraint-failing records are excluded from the default Pareto frontier.

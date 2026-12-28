@@ -69,13 +69,17 @@ export function createToolDefinitions(service, meta) {
     {
       name: 'milestone_relock_baseline',
       description:
-        'Adopt on-disk changes to the schema or protected evaluation files as a new baseline and publish the journal. Requests human confirmation through the session approval prompt before locking; previous TAINTED records stay unchanged and only later evaluations use the new baseline.',
+        'Relock the baseline under session approval policy and publish the journal. Adopts reviewed changes on disk by default. Previous records keep their trust levels.',
       parameters: {
         type: 'object',
         properties: {
           expected_baseline_id: {
             type: 'string',
-            description: 'The currently active baseline id. The operation refuses to proceed if another baseline was locked meanwhile.',
+            description: 'Active baseline id from query_history. Stale ids are rejected.',
+          },
+          editable_tests: {
+            type: 'boolean',
+            description: 'Only to migrate code_stats: remove the blanket tests/** lock, keeping narrower rules. Requires an unchanged baseline. Do not use for intentionally frozen suites.',
           },
           reason: {
             type: 'string',
@@ -90,6 +94,7 @@ export function createToolDefinitions(service, meta) {
           return await service.relockBaseline(
             {
               expectedBaselineId: stringArg(args.expected_baseline_id, 'expected_baseline_id'),
+              editableTests: args.editable_tests === true,
               reason: stringArg(args.reason, 'reason'),
             },
             { agent: exec.agent, actor: 'agent', callId: exec.callId, signal: exec.signal },
@@ -370,15 +375,12 @@ function jsonValue(value, ancestors) {
 /** Prompt guidance injected for Git repository sessions. */
 export const SYSTEM_PROMPT = `## Milestone loop
 
-This repository tracks version metrics with Milestone.
+Report data directly to the user at any time, without starting or waiting for Milestone. Identify sources (e.g. local tests, logs, calculations or estimates). Only attribute values to Milestone when backed by its records; preserve trust levels and warnings.
 
-1. Never edit protected baseline files (constraints, testbenches, benchmark and evaluation scripts); the tool guard rejects those writes.
-2. During initial setup (before any VERIFIED record exists), inspect the repository and use milestone_stage_metrics if default metrics or constraints are incomplete or poorly suited; once VERIFIED runs exist, adding new metrics/constraints remains autonomous while redefining existing ones prompts the user for approval.
-3. After changing source code, call milestone_run_eval with a hypothesis. It pins the commit, returns a run_id immediately and keeps working in the background; poll action="get_run" until the run succeeds or fails. Do not report metric numbers you did not receive from that tool.
-4. After reading the returned values, call milestone_annotate with the attribution; the hypothesis is recorded before the numbers exist.
-5. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.
-6. Preserve trust levels and warnings verbatim: a TAINTED record or an in-place run is weaker evidence than a VERIFIED worktree run.
-7. Use milestone_relock_baseline only to adopt human-reviewed changes to protected evaluation files (it prompts the user for approval and never legitimizes an existing TAINTED record).`;
+1. Update ordinary tests alongside code. Do not weaken checks to improve scores. Respect protected_files and the Milestone store. For a legacy code_stats tests/** lock, use milestone_relock_baseline with editable_tests only when the user wants that suite editable.
+2. Use milestone_stage_metrics to calibrate unsuitable metrics or constraints.
+3. After source changes, call milestone_run_eval with a hypothesis on the intended commit. Check action="get_run" for background results, then call milestone_annotate with the attribution. A run only covers its snapshot, not subsequent edits.
+4. After three consecutive runs without an improvement or with failed hard constraints, call milestone_query_and_branch with action="query_pareto" and branch from the best node instead of continuing locally.`;
 
 function renderInit(value) {
   const metrics = (value.metrics ?? [])
@@ -460,7 +462,7 @@ function renderQuery(value) {
     const rows = value.records.map(
       (record) => `- ${record.record_id} ${record.commit} ${record.trust_level} ${JSON.stringify(record.values)}`,
     );
-    return [`history: ${value.returned}/${value.total} records returned.`, ...rows].join('\n');
+    return [`history: ${value.returned}/${value.total} records returned. Active baseline: ${value.baseline_id}.`, ...rows].join('\n');
   }
   return JSON.stringify(value, null, 2).slice(0, 4000);
 }
